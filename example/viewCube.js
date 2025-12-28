@@ -216,6 +216,16 @@ export class ViewCube {
 		}
 	}
 
+	/**
+	 * Show or hide the view cube and home button
+	 */
+	setVisible( visible ) {
+		this.visible = visible;
+		if ( this.homeButton ) {
+			this.homeButton.style.display = visible ? 'flex' : 'none';
+		}
+	}
+
 	goToFace( faceName ) {
 		if ( this.isAnimating ) return;
 
@@ -262,6 +272,9 @@ export class ViewCube {
 	}
 
 	render( renderer ) {
+		// Skip rendering if hidden
+		if ( this.visible === false ) return;
+
 		// Get canvas size from renderer (CSS pixels, not buffer pixels)
 		const size = renderer.getSize( new Vector2() );
 		const cssWidth = size.x;

@@ -41,13 +41,21 @@ let lastValidation = null;
 const params = {
 	thickness: 3,
 	lineWidth: 2,
-	traceSpeed: 5,
-	traceAnimation: false,
-	smoothAngle: 30
+	traceSpeed: 20,
+	traceAnimation: true,
+	smoothAngle: 30,
+	traceSegmentLength: 2.0,
+	traceFadeMs: 5000,
+	traceWidth: 10,
+	lockView: true
 };
 
 // Store Line2 materials for updating line width
 let line2Materials = [];
+
+// LocalStorage keys for persistence
+const STORAGE_KEY_DXF = 'dxf-extrude-last-file';
+const STORAGE_KEY_NAME = 'dxf-extrude-last-name';
 
 // Loading indicator
 let loadingDiv = null;
@@ -192,7 +200,18 @@ function toggleTraceAnimation( enabled ) {
 			// Extract points arrays from validation contour objects
 			const outerPoints = lastValidation.outer?.points || [];
 			const holePointArrays = ( lastValidation.holes || [] ).map( h => h.points || [] );
-			lineTracer.setPaths( outerPoints, holePointArrays );
+			// Pass unit scale so tracer works in mm coordinates
+			const unitScale = viewer.getUnitScale();
+
+			console.log( `Trace paths: outer=${outerPoints.length} pts, holes=${holePointArrays.length}` );
+			holePointArrays.forEach( ( h, i ) => {
+				console.log( `  hole[${i}]: ${h.length} pts, type=${lastValidation.holes[ i ]?.type}` );
+				if ( h.length > 0 && h.length <= 10 ) {
+					console.log( '    points:', h.map( p => `(${p.x.toFixed( 2 )},${p.y.toFixed( 2 )})` ).join( ', ' ) );
+				}
+			} );
+
+			lineTracer.setPaths( outerPoints, holePointArrays, unitScale );
 		}
 		lineTracer.start();
 	} else {
@@ -205,6 +224,32 @@ function updateTraceSpeed() {
 	if ( lineTracer ) {
 		lineTracer.speed = params.traceSpeed;
 	}
+}
+
+// Update trace segment length
+function updateTraceSegmentLength() {
+	if ( lineTracer ) {
+		lineTracer.segmentLength = params.traceSegmentLength;
+	}
+}
+
+// Update trace fade time
+function updateTraceFadeMs() {
+	if ( lineTracer ) {
+		lineTracer.trailFadeMs = params.traceFadeMs;
+	}
+}
+
+// Update trace width
+function updateTraceWidth() {
+	if ( lineTracer ) {
+		lineTracer.traceWidth = params.traceWidth;
+	}
+}
+
+// Toggle lock view mode
+function toggleLockView( enabled ) {
+	three.setLockView( enabled );
 }
 
 // Rebuild extrusion with current thickness (skipCenterCamera = true when just changing thickness)
@@ -233,13 +278,35 @@ function rebuildExtrusion( skipCenterCamera = false ) {
 			holes: validation.holes
 		};
 
-		currentExtrudedMesh = extruder.extrude( shapeData, params.thickness, {
+		// Get the unit scale from the viewer (DXF units to mm)
+		// viewer.unit is the raw $INSUNITS value: 1=inches, 4=mm, etc.
+		const unitScale = viewer.getUnitScale();
+
+		// Log outer contour for debugging
+		if ( validation.outer && validation.outer.points ) {
+			const pts = validation.outer.points;
+			const minX = Math.min( ...pts.map( p => p.x ) );
+			const maxX = Math.max( ...pts.map( p => p.x ) );
+			const minY = Math.min( ...pts.map( p => p.y ) );
+			const maxY = Math.max( ...pts.map( p => p.y ) );
+			console.log( `Outer contour bounds (DXF units): X[${minX.toFixed( 2 )}, ${maxX.toFixed( 2 )}] Y[${minY.toFixed( 2 )}, ${maxY.toFixed( 2 )}]` );
+			console.log( `Unit scale: ${unitScale} (viewer.unit=${viewer.unit}, unitName=${viewer.unitName})` );
+			console.log( `Scaled bounds (mm): X[${( minX * unitScale ).toFixed( 2 )}, ${( maxX * unitScale ).toFixed( 2 )}] Y[${( minY * unitScale ).toFixed( 2 )}, ${( maxY * unitScale ).toFixed( 2 )}]` );
+		}
+
+		// Thickness slider is in mm, convert to DXF native units
+		const thicknessInDxfUnits = params.thickness / unitScale;
+
+		currentExtrudedMesh = extruder.extrude( shapeData, thicknessInDxfUnits, {
 			centerZ: false,
 			smoothAngle: params.smoothAngle
 		} );
 
-		// Position extrusion so front face is at z=0 (coplanar with DXF)
-		currentExtrudedMesh.position.z = -params.thickness;
+		// Scale the mesh to match the DXF group (which is scaled by unitScale)
+		currentExtrudedMesh.scale.set( unitScale, unitScale, unitScale );
+
+		// Position extrusion so front face is at z=0 (in scaled coordinates)
+		currentExtrudedMesh.position.z = -thicknessInDxfUnits * unitScale;
 
 		// Set render order - DXF lines use polygon offset to render on top
 		currentExtrudedMesh.renderOrder = 0;
@@ -266,6 +333,22 @@ function rebuildExtrusion( skipCenterCamera = false ) {
 	}
 }
 
+// Helper to add unit adornment to a controller
+function addUnitAdornment( controller, unit ) {
+	const input = controller.domElement.querySelector( 'input' );
+	if ( !input ) return;
+	input.style.textAlign = 'right';
+	input.style.paddingRight = '24px';
+	const label = document.createElement( 'span' );
+	label.textContent = unit;
+	label.style.cssText = 'position:absolute;right:8px;top:50%;transform:translateY(-50%);color:#888;font-size:11px;pointer-events:none;';
+	const widget = controller.domElement.querySelector( '.widget' );
+	if ( widget ) {
+		widget.style.position = 'relative';
+		widget.appendChild( label );
+	}
+}
+
 // Create persistent GUI (always visible in left panel)
 function createGUI() {
 	const container = document.getElementById( 'gui-container' );
@@ -274,31 +357,47 @@ function createGUI() {
 	const thicknessController = gui.add( params, 'thickness', 0.1, 200, 0.1 )
 		.name( 'Thickness' )
 		.onChange( () => rebuildExtrusion( true ) );
+	addUnitAdornment( thicknessController, 'mm' );
 
-	// Add 'mm' suffix to thickness display
-	thicknessController.domElement.querySelector( 'input' ).style.textAlign = 'right';
-	thicknessController.domElement.querySelector( 'input' ).style.paddingRight = '24px';
-	const mmLabel = document.createElement( 'span' );
-	mmLabel.textContent = 'mm';
-	mmLabel.style.cssText = 'position:absolute;right:8px;top:50%;transform:translateY(-50%);color:#888;font-size:11px;pointer-events:none;';
-	thicknessController.domElement.querySelector( '.widget' ).style.position = 'relative';
-	thicknessController.domElement.querySelector( '.widget' ).appendChild( mmLabel );
-
-	gui.add( params, 'smoothAngle', 0, 90, 1 )
-		.name( 'Smooth Angle (°)' )
+	const smoothAngleController = gui.add( params, 'smoothAngle', 0, 90, 1 )
+		.name( 'Smooth Angle' )
 		.onChange( () => rebuildExtrusion( true ) );
+	addUnitAdornment( smoothAngleController, '°' );
 
-	gui.add( params, 'lineWidth', 1, 10, 0.5 )
-		.name( 'Line Width (px)' )
+	const lineWidthController = gui.add( params, 'lineWidth', 1, 10, 0.5 )
+		.name( 'Line Width' )
 		.onChange( updateLineWidth );
+	addUnitAdornment( lineWidthController, 'px' );
 
 	gui.add( params, 'traceAnimation' )
 		.name( 'Trace Animation' )
 		.onChange( toggleTraceAnimation );
 
-	gui.add( params, 'traceSpeed', 0.1, 50, 0.1 )
+	gui.add( params, 'traceSpeed', 0.1, 1000, 0.1 )
 		.name( 'Trace Speed' )
 		.onChange( updateTraceSpeed );
+
+	const segmentLengthController = gui.add( params, 'traceSegmentLength', 0.5, 20, 0.5 )
+		.name( 'Segment Length' )
+		.onChange( updateTraceSegmentLength );
+	addUnitAdornment( segmentLengthController, 'mm' );
+
+	const fadeTimeController = gui.add( params, 'traceFadeMs', 100, 10000, 100 )
+		.name( 'Fade Time' )
+		.onChange( updateTraceFadeMs );
+	addUnitAdornment( fadeTimeController, 'ms' );
+
+	const traceWidthController = gui.add( params, 'traceWidth', 1, 30, 1 )
+		.name( 'Trace Width' )
+		.onChange( updateTraceWidth );
+	addUnitAdornment( traceWidthController, 'px' );
+
+	gui.add( params, 'lockView' )
+		.name( 'Lock View' )
+		.onChange( toggleLockView );
+
+	// Apply initial lock state
+	three.setLockView( params.lockView );
 
 	// Disable controls until a file is loaded
 	gui.controllers.forEach( c => c.disable() );
@@ -311,8 +410,8 @@ function enableGUI() {
 	}
 }
 
-// Main load handler
-async function loadFile( file ) {
+// Main load handler for File objects
+async function loadFile( file, saveToStorage = true ) {
 	hideError();
 
 	// Stop and dispose previous tracer
@@ -340,50 +439,118 @@ async function loadFile( file ) {
 			return;
 		}
 
-		// Validate for extrusion
-		await updateMessage( 'Validating for extrusion...' );
-		const validation = extruder.validate( viewer.lastDXF );
-
-		if ( !validation.isValid ) {
-			showError( validation.error );
-			// Still show the DXF even if not extrudable
-			three.scene.add( dxf );
-			three.centerCamera();
-			hideLoading();
-			return;
+		// Save to localStorage for persistence
+		if ( saveToStorage ) {
+			try {
+				const text = await file.text();
+				localStorage.setItem( STORAGE_KEY_DXF, text );
+				localStorage.setItem( STORAGE_KEY_NAME, file.name );
+			} catch ( e ) {
+				console.warn( 'Could not save DXF to localStorage:', e );
+			}
 		}
 
-		// Store validation for tracer
-		lastValidation = validation;
-
-		// Store DXF group reference
-		currentDXFGroup = dxf;
-
-		// Convert standard lines to Line2 for screen-space width support
-		convertToLine2( dxf );
-
-		// Add DXF to scene (will render on top of extrusion)
-		three.scene.add( dxf );
-
-		// Create line tracer
-		lineTracer = new LineTracer( three.scene );
-		lineTracer.speed = params.traceSpeed;
-
-		// Enable GUI controls
-		enableGUI();
-
-		// Initial extrusion
-		await updateMessage( 'Creating 3D extrusion...' );
-		rebuildExtrusion( false ); // Center camera on initial load
-
-		await updateMessage( 'Done!' );
-		hideLoading();
+		await finishLoading( dxf );
 
 	} catch ( error ) {
 		showError( error.message );
 		console.error( error );
 		hideLoading();
 	}
+}
+
+// Load handler for raw DXF text (from localStorage)
+async function loadFromText( text, fileName ) {
+	hideError();
+
+	// Stop and dispose previous tracer
+	if ( lineTracer ) {
+		lineTracer.stop();
+		lineTracer.dispose();
+		lineTracer = null;
+	}
+
+	// Clear scene
+	three.clear();
+	currentDXFGroup = null;
+	currentExtrudedMesh = null;
+	lastValidation = null;
+	line2Materials = [];
+
+	try {
+		// Load and parse DXF from text
+		await updateMessage( 'Loading DXF...' );
+		const dxf = await viewer.getFromText( text, font );
+
+		if ( !dxf ) {
+			showError( 'Failed to load DXF file' );
+			hideLoading();
+			return;
+		}
+
+		// Update file name display
+		const fileNameDisplay = document.getElementById( 'file-name' );
+		if ( fileNameDisplay ) {
+			fileNameDisplay.textContent = fileName || 'Restored file';
+		}
+
+		await finishLoading( dxf );
+
+	} catch ( error ) {
+		showError( error.message );
+		console.error( error );
+		hideLoading();
+	}
+}
+
+// Common finish loading logic
+async function finishLoading( dxf ) {
+	// Validate for extrusion
+	await updateMessage( 'Validating for extrusion...' );
+	const validation = extruder.validate( viewer.lastDXF );
+
+	if ( !validation.isValid ) {
+		showError( validation.error );
+		// Still show the DXF even if not extrudable
+		three.scene.add( dxf );
+		three.centerCamera();
+		hideLoading();
+		return;
+	}
+
+	// Store validation for tracer
+	lastValidation = validation;
+
+	// Store DXF group reference
+	currentDXFGroup = dxf;
+
+	// Convert standard lines to Line2 for screen-space width support
+	convertToLine2( dxf );
+
+	// Add DXF to scene (will render on top of extrusion)
+	three.scene.add( dxf );
+
+	// Create line tracer
+	lineTracer = new LineTracer( three.scene );
+	lineTracer.speed = params.traceSpeed;
+	lineTracer.segmentLength = params.traceSegmentLength;
+	lineTracer.trailFadeMs = params.traceFadeMs;
+	lineTracer.traceWidth = params.traceWidth;
+
+	// Enable GUI controls
+	enableGUI();
+
+	// Initial extrusion
+	await updateMessage( 'Creating 3D extrusion...' );
+	rebuildExtrusion( false ); // Center camera on initial load
+
+	// Start trace animation if enabled by default
+	if ( params.traceAnimation ) {
+		toggleTraceAnimation( true );
+	}
+
+	await updateMessage( 'Done!' );
+	hideLoading();
 }
 
 // Initialize the application
@@ -417,6 +584,17 @@ function init() {
 		}
 	} );
 	canvas3d.addEventListener( 'dragover', ( e ) => e.preventDefault() );
+
+	// Try to restore last loaded file from localStorage
+	try {
+		const savedDXF = localStorage.getItem( STORAGE_KEY_DXF );
+		const savedName = localStorage.getItem( STORAGE_KEY_NAME );
+		if ( savedDXF ) {
+			loadFromText( savedDXF, savedName );
+		}
+	} catch ( e ) {
+		console.warn( 'Could not restore DXF from localStorage:', e );
+	}
 }
 
 init();
@@ -429,6 +607,11 @@ window.addEventListener( 'resize', () => {
 	// Update line material resolutions
 	for ( const material of line2Materials ) {
 		material.resolution.set( width, height );
+	}
+
+	// Update tracer resolution
+	if ( lineTracer ) {
+		lineTracer.setResolution( width, height );
 	}
 } );
 

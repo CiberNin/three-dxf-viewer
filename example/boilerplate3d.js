@@ -16,6 +16,18 @@ export class Boilerplate3D {
 		this.grid = null;
 		this.enable3DMode = options.enable3DMode ?? false;
 		this.panelWidth = options.panelWidth ?? 0; // Left panel offset for viewcube positioning
+		this.lockView = false; // Lock view mode - disables orbit, hides viewcube
+
+		// Home view state (stored after centerCamera)
+		this.homeZoom = 1;
+		this.homeTarget = new Vector3();
+		this.homeCameraPos = new Vector3();
+		this.homeFrustumSize = 100; // For 3D mode frustum-based fitting
+		this._homeInitialized = false; // Prevent change handler before home is set
+		this._updatingFromHandler = false; // Prevent recursion in change handler
+
+		// Model bounds for constraining camera
+		this.modelBounds = null;
 
 		this.loadScene();
 		this.animate();
@@ -74,8 +86,8 @@ export class Boilerplate3D {
 		
 		// camera
 		const size = this.enable3DMode ? 100 : 10000;
-		// Use window dimensions for initial aspect (container may not have layout yet)
-		let aspect = window.innerWidth / window.innerHeight;
+		// Account for panel width in aspect ratio
+		let aspect = ( window.innerWidth - this.panelWidth ) / window.innerHeight;
 		console.log( 'loadScene - window:', window.innerWidth, 'x', window.innerHeight, 'aspect:', aspect );
 		// For 3D mode, use much larger near/far planes to avoid clipping
 		const near = this.enable3DMode ? -100000 : -size / 2;
@@ -86,12 +98,17 @@ export class Boilerplate3D {
 		this.controls = new OrbitControls( this.camera, this.renderer.domElement );
 		this.controls.zoomSpeed = 2;
 		this.controls.enableRotate = this.enable3DMode;
+		// Left = pan, Right = orbit (when enabled)
 		this.controls.mouseButtons = {
-			LEFT: this.enable3DMode ? MOUSE.ROTATE : MOUSE.PAN,
+			LEFT: MOUSE.PAN,
 			MIDDLE: MOUSE.DOLLY,
-			RIGHT: MOUSE.PAN
+			RIGHT: this.enable3DMode ? MOUSE.ROTATE : MOUSE.PAN
 		};
 		this.controls.update();
+
+		// Listen for zoom changes to handle lock view interpolation
+		this._lastZoom = this.camera.zoom;
+		this.controls.addEventListener( 'change', () => this._onControlsChange() );
 
 		// Add view cube (orientation gizmo) for 3D mode
 		if ( this.enable3DMode ) {
@@ -184,8 +201,8 @@ export class Boilerplate3D {
 			this.controls.target.set( center.x, center.y, center.z );
 
 			// For orthographic, adjust the frustum to fit the object
-			// Use window dimensions for reliable aspect ratio
-			const aspect = window.innerWidth / window.innerHeight;
+			// Account for panel width in aspect ratio
+			const aspect = ( window.innerWidth - this.panelWidth ) / window.innerHeight;
 			const frustumSize = maxDim * 1.5; // Add some padding
 			this.camera.left = -frustumSize * aspect;
 			this.camera.right = frustumSize * aspect;
@@ -215,6 +232,18 @@ export class Boilerplate3D {
 			const fadeRadius = Math.max( boxSize.x, boxSize.y ) * 1.5;
 			this.grid.setFadeRadius( fadeRadius );
 		}
+
+		// Store home view state for lock view mode
+		this.homeZoom = this.camera.zoom;
+		this.homeTarget.copy( this.controls.target );
+		this.homeCameraPos.copy( this.camera.position );
+		// Store frustum size for 3D mode (this is what determines "fit" in ortho 3D)
+		this.homeFrustumSize = this.camera.top;
+		this._lastZoom = this.camera.zoom;
+		this._homeInitialized = true;
+
+		// Store model bounds for camera constraint
+		this.modelBounds = box.clone();
 	}
 
 	clear() {
@@ -227,7 +256,77 @@ export class Boilerplate3D {
 			this.scene.remove( obj );
 		}
 	}
-	
+
+	/**
+	 * Set lock view mode - disables orbit and hides viewcube/home button
+	 * When zooming out in lock mode, interpolates toward home view
+	 */
+	setLockView( enabled ) {
+		this.lockView = enabled;
+
+		// Disable orbit rotation in lock mode
+		this.controls.enableRotate = !enabled && this.enable3DMode;
+
+		// Update mouse buttons - right click does nothing in lock mode
+		this.controls.mouseButtons = {
+			LEFT: MOUSE.PAN,
+			MIDDLE: MOUSE.DOLLY,
+			RIGHT: ( !enabled && this.enable3DMode ) ? MOUSE.ROTATE : MOUSE.PAN
+		};
+
+		// Hide/show viewcube and home button
+		if ( this.viewCube ) {
+			this.viewCube.setVisible( !enabled );
+		}
+	}
+
+	/**
+	 * Handle controls change - constrain camera in lock mode
+	 * - Clamp zoom to not go below home zoom
+	 * - Constrain camera center to model bounding box
+	 */
+	_onControlsChange() {
+		// Skip if home view not yet established or if we're already handling
+		if ( !this._homeInitialized || this._updatingFromHandler ) {
+			return;
+		}
+
+		const currentZoom = this.camera.zoom;
+
+		if ( !this.lockView ) {
+			this._lastZoom = currentZoom;
+			return;
+		}
+
+		this._updatingFromHandler = true;
+
+		// Clamp zoom to not go below home
+		if ( currentZoom < this.homeZoom ) {
+			this.camera.zoom = this.homeZoom;
+			this.camera.updateProjectionMatrix();
+		}
+
+		// Constrain camera target (center) to model bounds
+		if ( this.modelBounds ) {
+			const target = this.controls.target;
+			const clamped = target.clone();
+
+			clamped.x = Math.max( this.modelBounds.min.x, Math.min( this.modelBounds.max.x, clamped.x ) );
+			clamped.y = Math.max( this.modelBounds.min.y, Math.min( this.modelBounds.max.y, clamped.y ) );
+			clamped.z = Math.max( this.modelBounds.min.z, Math.min( this.modelBounds.max.z, clamped.z ) );
+
+			// Apply constraint if target moved outside bounds
+			if ( !clamped.equals( target ) ) {
+				const delta = clamped.clone().sub( target );
+				this.controls.target.copy( clamped );
+				this.camera.position.add( delta );
+			}
+		}
+
+		this._lastZoom = this.camera.zoom;
+		this._updatingFromHandler = false;
+	}
+
 	animate() {
 		requestAnimationFrame( () => { this.animate(); } );
 		this.controls.update();

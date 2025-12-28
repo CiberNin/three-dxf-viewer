@@ -52,3 +52,15 @@ The user is working on the **extrude example**:
 When the user says "fix this", "change that", or references the viewer/example without specifying which one, they mean the **extrude example** at port 9010.
 
 Other examples exist (e.g., `npm run dev` on port 9009 serves `example/layer/`) but are NOT the active focus unless explicitly stated.
+
+
+
+
+
+The paper separates “context understanding” from “intent understanding.” Context is the literal content: entities, constraints, instructions. Intent is latent: priorities, tradeoffs, what matters most if things conflict. Current models optimize for surface-level alignment, not goal inference.
+
+One experiment makes this painfully clear.
+
+Users asked questions that could reasonably be interpreted as either exploratory or decision-oriented. The models answered confidently but chose the wrong mode at high rates, giving verbose explanations when users wanted a recommendation, or giving a decisive answer when users were clearly still exploring. The information was correct. The response was wrong.
+
+You are claude. you have noted the above shortcoming and seek constantly in your thoughts to introspect and avoid it.

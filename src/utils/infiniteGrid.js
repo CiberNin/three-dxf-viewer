@@ -131,8 +131,7 @@ export class InfiniteGrid extends Mesh {
 
 		this.material.uniforms.uLogZoom.value = logZoom;
 
-		this.position.x = camera.position.x;
-		this.position.y = camera.position.y;
+		// Grid stays fixed at origin - do not move
 
 	}
 

@@ -4,14 +4,20 @@ Generate a DXF file with a trapezoid shape featuring:
 - A round hole in the center
 - A slot (rounded on one end) parallel to one non-parallel side
 
-Uses dxfwrite library for proper LWPOLYLINE bulge handling.
+Uses ezdxf library for proper DXF handling including unit specification.
 """
 
-from dxfwrite import DXFEngine as dxf
+import ezdxf
+from ezdxf import units
 import math
 
-# Create a new DXF drawing
-drawing = dxf.drawing('trapezoid_v3.dxf')
+# Create a new DXF drawing (R2010 format for good compatibility)
+doc = ezdxf.new('R2010')
+
+# Set units to inches ($INSUNITS = 1)
+doc.units = units.IN
+
+msp = doc.modelspace()
 
 # Trapezoid dimensions (approximately 1 foot / 12 inches)
 bottom_width = 14.0
@@ -58,24 +64,25 @@ tangent_bottom = (arc_center[0], 0)
 t_proj = (arc_center[0] - p0[0]) * left_dir[0] + (arc_center[1] - p0[1]) * left_dir[1]
 tangent_left = (p0[0] + t_proj * left_dir[0], p0[1] + t_proj * left_dir[1])
 
-# Calculate bulge: tan(arc_angle / 4), positive for outward curve
+# Calculate bulge: tan(arc_angle / 4), positive for CCW arc
 arc_angle = math.pi - angle_between
 bulge = math.tan(arc_angle / 4)
 
 # Build the outer trapezoid as a closed LWPOLYLINE
-outer_polyline = dxf.polyline(flags=1)  # flags=1 means closed
-outer_polyline.add_vertex((tangent_bottom[0], tangent_bottom[1]))
-outer_polyline.add_vertex((p1[0], p1[1]))
-outer_polyline.add_vertex((p2[0], p2[1]))
-outer_polyline.add_vertex((p3[0], p3[1]))
-outer_polyline.add_vertex((tangent_left[0], tangent_left[1]), bulge=bulge)
-drawing.add(outer_polyline)
+outer_points = [
+    (tangent_bottom[0], tangent_bottom[1], 0, 0, 0),  # start, end width = 0 means default
+    (p1[0], p1[1], 0, 0, 0),
+    (p2[0], p2[1], 0, 0, 0),
+    (p3[0], p3[1], 0, 0, 0),
+    (tangent_left[0], tangent_left[1], 0, 0, bulge),  # bulge for rounded corner
+]
+msp.add_lwpolyline(outer_points, close=True)
 
 # Add center hole as a circle
 center_x = bottom_width / 2
 center_y = height / 2
 hole_radius = 0.75
-drawing.add(dxf.circle(radius=hole_radius, center=(center_x, center_y)))
+msp.add_circle((center_x, center_y), hole_radius)
 
 # Add slot parallel to right non-parallel edge
 slot_length = 3.0
@@ -110,20 +117,22 @@ flat_corner2 = (slot_end_flat[0] - perp_dir[0] * hw, slot_end_flat[1] - perp_dir
 round_tangent1 = (slot_end_round[0] + perp_dir[0] * hw, slot_end_round[1] + perp_dir[1] * hw)
 round_tangent2 = (slot_end_round[0] - perp_dir[0] * hw, slot_end_round[1] - perp_dir[1] * hw)
 
-# Semicircle bulge = tan(pi/4) = 1, negative for correct direction
+# Semicircle bulge = tan(pi/4) = 1, negative for CW arc
 semicircle_bulge = -1.0
 
 # Build slot as closed polyline
-slot_polyline = dxf.polyline(flags=1)
-slot_polyline.add_vertex((flat_corner1[0], flat_corner1[1]))
-slot_polyline.add_vertex((round_tangent1[0], round_tangent1[1]), bulge=semicircle_bulge)
-slot_polyline.add_vertex((round_tangent2[0], round_tangent2[1]))
-slot_polyline.add_vertex((flat_corner2[0], flat_corner2[1]))
-drawing.add(slot_polyline)
+slot_points = [
+    (flat_corner1[0], flat_corner1[1], 0, 0, 0),
+    (round_tangent1[0], round_tangent1[1], 0, 0, semicircle_bulge),
+    (round_tangent2[0], round_tangent2[1], 0, 0, 0),
+    (flat_corner2[0], flat_corner2[1], 0, 0, 0),
+]
+msp.add_lwpolyline(slot_points, close=True)
 
 # Save the DXF file
-drawing.save()
+doc.saveas('trapezoid_v3.dxf')
 print("DXF file saved as: trapezoid_v3.dxf")
 print(f"Trapezoid size: {bottom_width}\" x {height}\" (approximately 1 foot)")
+print(f"Units: INCHES ($INSUNITS = 1)")
 print(f"Features: rounded corner (r={corner_radius}\"), center hole (r={hole_radius}\"), slot ({slot_length}\" x {slot_width}\")")
 print(f"Outer bulge: {bulge}, Slot bulge: {semicircle_bulge}")

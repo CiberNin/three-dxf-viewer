@@ -50,9 +50,48 @@ export class DXFViewer extends EventEmitter{
 	}
 
 	/**
+	 * Returns a Three.js object from raw DXF text content.
+	 * @param text {string} Raw DXF file content as text.
+	 * @param fontPath {string} path to the font file.
+	 * @return {THREE.Group} object with the dxf data
+	 */
+	async getFromText( text, fontPath ) {
+
+		await this._loadFont( fontPath );
+
+		if ( !this._font ) return null;
+
+		//parse data
+		await this.trigger( 'progress', 'Parsing file ...' );
+		let parser = new Helper( text );
+		let data = parser.parse();
+
+		await this.trigger( 'progress', 'Drawing file ...' );
+
+		//save it
+		this.lastDXF = data;
+
+		//clear memory
+		parser._parsed = null;
+		parser = null;
+
+		//parse layers
+		this.lastDXF.tables.layers = this.LayerHelper.parse( this.lastDXF.tables.layers );
+
+		//export layers
+		this.layers = this.lastDXF.tables.layers;
+
+		//export global unit
+		this.unit = this.lastDXF.header ? this.lastDXF.header.insUnits : 0;
+		this.unitName = UNITS[ this.unit ] ? UNITS[ this.unit ] : 'no unit';
+
+		return this._drawDXF( data );
+	}
+
+	/**
 	 * Returns a Three.js object with the dxf data.
 	 * @param path path to a dxf file to load. Type: String
-	 * @param fontPath path to the font file. Type: string	 
+	 * @param fontPath path to the font file. Type: string
      * @return THREE.Group object with the dxf data
 	*/
 	async getFromPath( path, fontPath ) {
@@ -277,6 +316,14 @@ export class DXFViewer extends EventEmitter{
 
 	async _log( sender, message ) {
 		await this.trigger( 'log', `${sender}: ${message}` );
+	}
+
+	/**
+	 * Get the scale factor to convert from DXF units to mm (internal units)
+	 * @returns {number} Scale factor (e.g., 25.4 for inches, 1 for mm)
+	 */
+	getUnitScale() {
+		return this._getUnitToMmScale( this.unit );
 	}
 
 	get DefaultTextHeight() {
