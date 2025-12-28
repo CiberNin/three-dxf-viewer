@@ -113,10 +113,12 @@ export class LineEntity extends BaseEntity {
 		let points = [];
 		const from = new Vector3();
 		const to = new Vector3();
-		for ( let i = 0, il = vertices.length; i < il - 1; ++i ) {
+		const numSegments = closed ? vertices.length : vertices.length - 1;
+
+		for ( let i = 0; i < numSegments; ++i ) {
 
 			let fromv = vertices[i];
-			let tov = vertices[i + 1];
+			let tov = vertices[(i + 1) % vertices.length];
 			let bulge = vertices[i].bulge;
 			from.set( fromv.x, fromv.y, fromv.z );
 			to.set( tov.x, tov.y, tov.z );
@@ -128,10 +130,6 @@ export class LineEntity extends BaseEntity {
 					const arc = arcPoints[j];
 					points.push( { x: extrusionZ * arc[0], y: arc[1], z: arc.length > 2 ? arc[2] : 0 } );
 				}
-			}
-    
-			if ( i === il - 2 ) {
-				points.push( { x: tov.x, y: tov.y, z: tov.z } );
 			}
 		}
 

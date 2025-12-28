@@ -10,12 +10,16 @@ import { SnapsHelper } from './src/utils/snapsHelper';
 import { Hover } from './src/utils/hover';
 import { Select } from './src/utils/select';
 import { CADControls } from './src/utils/cadControls';
+import { DXFExtruder, ExtrusionError } from './src/utils/dxfExtruder';
+import { InfiniteGrid } from './src/utils/infiniteGrid';
 import { UNITS } from './src/entities/baseEntity/eUnit';
 
 /**
  * @property {class} DXFViewer Main viewer object
  * @property {class} Merger utility
  * @property {class} SnapsHelper utility
+ * @property {class} DXFExtruder utility for extruding 2D DXF profiles into 3D geometry
+ * @property {class} InfiniteGrid multi-scale infinite grid utility
  */
 export {
 	DXFViewer,
@@ -24,5 +28,8 @@ export {
 	Hover,
 	Select,
 	CADControls,
+	DXFExtruder,
+	ExtrusionError,
+	InfiniteGrid,
 	UNITS
 };

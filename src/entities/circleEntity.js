@@ -106,7 +106,7 @@ export class CircleEntity extends BaseEntity {
 		let center = {
 			x: entity.center ? entity.center.x : entity.x,
 			y: entity.center ? entity.center.y : entity.y,
-			z: entity.center ? entity.center.z : entity.z
+			z: ( entity.center ? entity.center.z : entity.z ) || 0
 		};
 		geometry.translate( entity.extrusionZ < 0 ? -center.x : center.x , center.y, center.z );
 		
@@ -136,7 +136,7 @@ export class CircleEntity extends BaseEntity {
 		let center = {
 			x: entity.center ? entity.center.x : entity.x,
 			y: entity.center ? entity.center.y : entity.y,
-			z: entity.center ? entity.center.z : entity.z
+			z: ( entity.center ? entity.center.z : entity.z ) || 0
 		};
 
 		let curve = new EllipseCurve(

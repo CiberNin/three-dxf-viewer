@@ -1,0 +1,138 @@
+#loading {
+	position: absolute;
+	top: 0;
+	left: 280px;
+	width: calc(100% - 280px);
+	height: 100%;
+	background-color: black;
+	color: white;
+	opacity: 50%;
+	font-size: 5vh;
+	text-align: center;
+	padding-top: 15vh;
+	z-index: 1000;
+	display: none;
+}
+
+#canvas3d {
+	position: fixed;
+	top: 0;
+	bottom: 0;
+	right: 0;
+	left: 280px;
+}
+
+#error-display {
+	position: fixed;
+	bottom: 2vh;
+	left: calc(280px + 50%);
+	transform: translateX(-50%);
+	background-color: rgba(255, 50, 50, 0.9);
+	color: white;
+	padding: 1vh 2vh;
+	border-radius: 5px;
+	font-size: 2vh;
+	z-index: 1000;
+	display: none;
+}
+
+/* Left panel styles */
+#left-panel {
+	position: fixed;
+	top: 0;
+	left: 0;
+	width: 280px;
+	height: 100%;
+	background-color: rgba(33, 40, 48, 0.98);
+	z-index: 100;
+	display: flex;
+	flex-direction: column;
+	font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+	box-shadow: 2px 0 10px rgba(0, 0, 0, 0.3);
+}
+
+#panel-header {
+	padding: 16px 12px;
+	font-size: 16px;
+	font-weight: 600;
+	color: #fff;
+	border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+	background-color: rgba(0, 0, 0, 0.2);
+}
+
+#file-upload-container {
+	padding: 12px;
+	border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+#file-input {
+	display: none;
+}
+
+#file-label {
+	display: block;
+	padding: 10px 16px;
+	background-color: #4a6fa5;
+	color: white;
+	border-radius: 4px;
+	cursor: pointer;
+	text-align: center;
+	font-size: 13px;
+	transition: background-color 0.2s;
+}
+
+#file-label:hover {
+	background-color: #5a7fb5;
+}
+
+#file-label i {
+	margin-right: 6px;
+}
+
+#file-name {
+	margin-top: 8px;
+	font-size: 11px;
+	color: #888;
+	text-overflow: ellipsis;
+	overflow: hidden;
+	white-space: nowrap;
+}
+
+#gui-container {
+	flex: 1;
+	overflow-y: auto;
+}
+
+/* lil-gui overrides for embedded mode */
+#gui-container .lil-gui {
+	--background-color: transparent;
+	--widget-color: rgba(255, 255, 255, 0.1);
+	--focus-color: rgba(74, 111, 165, 0.5);
+	--hover-color: rgba(255, 255, 255, 0.05);
+	--font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+	--font-size: 11px;
+	--input-font-size: 11px;
+	--padding: 4px;
+	--spacing: 4px;
+	--widget-height: 24px;
+	--name-width: 45%;
+	--slider-knob-width: 2px;
+	--slider-input-width: 30%;
+	--color-input-width: 45%;
+	--string-input-width: 55%;
+	--number-input-width: 55%;
+	--row-height: 28px;
+	--title-background-color: transparent;
+	--title-text-color: rgba(255, 255, 255, 0.8);
+	position: relative !important;
+	width: 100% !important;
+	max-width: none !important;
+}
+
+#gui-container .lil-gui.root {
+	width: 100% !important;
+}
+
+#gui-container .lil-gui .title {
+	display: none;
+}

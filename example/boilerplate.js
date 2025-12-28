@@ -2,17 +2,18 @@ import { Boilerplate3D } from './boilerplate3d';
 
 export class Boilerplate {
 
-	constructor() {
+	constructor( options = {} ) {
 		this.onLoad = null;
+		this.options = options;
 	}
 
 	init() {
 
 		//add html
 		this._addHtml();
-		
+
 		//scene managing code
-		this.three = new Boilerplate3D(); 
+		this.three = new Boilerplate3D( this.options ); 
 
 		//attach load file & drop  event listener
 		const input = document.getElementById( 'file' );

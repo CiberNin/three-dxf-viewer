@@ -1,4 +1,5 @@
 import { Group, Vector3 } from 'three';
+import { UNITS } from './entities/baseEntity/eUnit';
 import { FontLoader } from 'three/examples/jsm/loaders/FontLoader';
 
 import { TextEntity } from './entities/textEntity.js';
@@ -172,6 +173,9 @@ export class DXFViewer extends EventEmitter{
 		if( inserts ) group.add( inserts );
 		if( hatchs ) group.add( hatchs );
 
+		// Convert to mm internal units
+		this._applyUnitConversion( group, data );
+
 		this._rotateByView( group, data );
 
 		return group;
@@ -224,6 +228,50 @@ export class DXFViewer extends EventEmitter{
 				group.rotateOnAxis( new Vector3( 0, 0, 1 ), vport.angle * Math.PI / 180 );
 				return;
 			}
+		}
+	}
+
+	/**
+	 * Convert DXF units to mm (internal standard)
+	 * Conversion factors to mm for each DXF unit type
+	 */
+	_getUnitToMmScale( insUnits ) {
+		const conversions = {
+			0: 1,           // Unitless - assume mm
+			1: 25.4,        // Inches to mm
+			2: 304.8,       // Feet to mm
+			3: 1609344,     // Miles to mm
+			4: 1,           // Millimeters (native)
+			5: 10,          // Centimeters to mm
+			6: 1000,        // Meters to mm
+			7: 1000000,     // Kilometers to mm
+			8: 0.0000254,   // Microinches to mm
+			9: 0.0254,      // Mils to mm
+			10: 914.4,      // Yards to mm
+			11: 1e-7,       // Angstroms to mm
+			12: 1e-6,       // Nanometers to mm
+			13: 0.001,      // Microns to mm
+			14: 100,        // Decimeters to mm
+			15: 10000,      // Decameters to mm
+			16: 100000,     // Hectometers to mm
+			17: 1e12,       // Gigameters to mm
+			18: 1.496e14,   // Astronomical units to mm
+			19: 9.461e18,   // Light years to mm
+			20: 3.086e19,   // Parsecs to mm
+			21: 304.8006096, // US Survey Feet to mm
+			22: 25.4000508, // US Survey Inch to mm
+			23: 914.4018288, // US Survey Yard to mm
+			24: 1609347.2187 // US Survey Mile to mm
+		};
+		return conversions[ insUnits ] ?? 1;
+	}
+
+	_applyUnitConversion( group, data ) {
+		const insUnits = data.header ? data.header.insUnits : 0;
+		const scale = this._getUnitToMmScale( insUnits );
+
+		if ( scale !== 1 ) {
+			group.scale.set( scale, scale, scale );
 		}
 	}
 
