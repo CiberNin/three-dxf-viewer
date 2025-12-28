@@ -78,11 +78,11 @@ outer_points = [
 ]
 msp.add_lwpolyline(outer_points, close=True)
 
-# Add center hole as a circle
+# Add center hole as a circle (blue color)
 center_x = bottom_width / 2
 center_y = height / 2
 hole_radius = 0.75
-msp.add_circle((center_x, center_y), hole_radius)
+msp.add_circle((center_x, center_y), hole_radius, dxfattribs={'color': 5})  # 5 = blue
 
 # Add slot parallel to right non-parallel edge
 slot_length = 3.0

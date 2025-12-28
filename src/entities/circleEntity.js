@@ -15,6 +15,21 @@ export class CircleEntity extends BaseEntity {
 	constructor( data ) { super( data ); }
 
 	/**
+	 * Calculate number of segments for arc based on angular step.
+	 * Uses fixed angle per segment (e.g., 5°) for consistent visual quality.
+	 * @param arcSpan {number} Arc span in radians
+	 * @param minSegments {number} Minimum segments (default 8)
+	 * @param maxSegments {number} Maximum segments (default 128)
+	 * @return {number} Number of segments
+	 */
+	_getArcSegments( arcSpan, minSegments = 8, maxSegments = 128 ) {
+		const degreesPerSegment = 5; // Fixed angular step
+		const radiansPerSegment = degreesPerSegment * Math.PI / 180;
+		const segments = Math.ceil( Math.abs( arcSpan ) / radiansPerSegment );
+		return Math.max( minSegments, Math.min( maxSegments, segments ) );
+	}
+
+	/**
 	 * It filters all the circle, arc and ellipse entities and draw them.
 	 * @param data {DXFData} dxf parsed data.
      * @return {THREE.Group} ThreeJS object with all the generated geometry. DXF entity is added into userData
@@ -99,7 +114,9 @@ export class CircleEntity extends BaseEntity {
 			endAngle
 		);
 
-		let points = curve.getPoints( 32 );
+		const arcSpan = endAngle - startAngle;
+		const segments = this._getArcSegments( arcSpan );
+		let points = curve.getPoints( segments );
 		let geometry = new BufferGeometry().setFromPoints( points );
 		geometry.setIndex( new BufferAttribute( new Uint16Array( this._geometryHelper.generatePointIndex( points ) ), 1 ) );
     
@@ -147,7 +164,9 @@ export class CircleEntity extends BaseEntity {
 			rotation
 		);
 
-		let points = curve.getPoints( 32 );
+		const arcSpan = entity.endAngle - entity.startAngle;
+		const segments = this._getArcSegments( arcSpan );
+		let points = curve.getPoints( segments );
         
 		let geometry = new BufferGeometry().setFromPoints( points );
 		geometry.setIndex( new BufferAttribute( new Uint16Array( this._geometryHelper.generatePointIndex( points ) ), 1 ) );

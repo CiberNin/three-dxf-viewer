@@ -38,6 +38,21 @@ export class DXFExtruder extends EventEmitter {
 	}
 
 	/**
+	 * Calculate number of segments for arc based on angular step.
+	 * Uses fixed angle per segment (e.g., 5°) for consistent visual quality.
+	 * @param arcSpan {number} Arc span in radians
+	 * @param minSegments {number} Minimum segments (default 8)
+	 * @param maxSegments {number} Maximum segments (default 128)
+	 * @return {number} Number of segments
+	 */
+	_getArcSegments( arcSpan, minSegments = 8, maxSegments = 128 ) {
+		const degreesPerSegment = 5; // Fixed angular step
+		const radiansPerSegment = degreesPerSegment * Math.PI / 180;
+		const segments = Math.ceil( Math.abs( arcSpan ) / radiansPerSegment );
+		return Math.max( minSegments, Math.min( maxSegments, segments ) );
+	}
+
+	/**
 	 * Validates a DXF for extrusion compatibility.
 	 * @param {Object} dxfData - Parsed DXF data from DXFViewer.lastDXF
 	 * @returns {Object} { isValid: boolean, error?: string, contours?: Array }
@@ -366,8 +381,8 @@ export class DXFExtruder extends EventEmitter {
 			Math.PI * 2
 		);
 
-		// Use 32 segments to match circleEntity.js
-		const curvePoints = curve.getPoints( 32 );
+		const segments = this._getArcSegments( Math.PI * 2 );
+		const curvePoints = curve.getPoints( segments );
 
 		// Translate to center position
 		return curvePoints.map( p => ( {
@@ -407,8 +422,8 @@ export class DXFExtruder extends EventEmitter {
 			rotation
 		);
 
-		// Use 32 segments to match circleEntity.js
-		const curvePoints = curve.getPoints( 32 );
+		const segments = this._getArcSegments( Math.PI * 2 );
+		const curvePoints = curve.getPoints( segments );
 
 		return curvePoints.map( p => ( {
 			x: p.x,

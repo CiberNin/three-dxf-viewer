@@ -141,6 +141,9 @@ export class Boilerplate3D {
 	}
 
 	centerCamera() {
+		// Disable constraints during camera setup
+		this._homeInitialized = false;
+
 		// Calculate bounding box excluding invisible objects and objects with invalid geometry
 		let box = new Box3();
 		this.scene.traverse( ( child ) => {
