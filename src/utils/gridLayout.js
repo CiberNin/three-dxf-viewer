@@ -359,26 +359,69 @@ function pointToLineDistance( p, lineA, lineB ) {
  */
 function optimizeTriangle( imposter, minSpacing, direction ) {
 	// Triangle imposter has pre-computed: longestEdgeIndex, edges[], height
+	if ( !imposter.edges ) {
+		throw new Error( "Imposter missing 'edges' property. Ensure computeMinBoundingTriangle returns edges." );
+	}
+	if ( imposter.longestEdgeIndex === undefined ) {
+		throw new Error( "Imposter missing 'longestEdgeIndex' property." );
+	}
+	if ( imposter.height === undefined ) {
+		throw new Error( "Imposter missing 'height' property." );
+	}
+
 	const longestEdge = imposter.edges[ imposter.longestEdgeIndex ];
+	if ( !longestEdge ) {
+		throw new Error( `Invalid longestEdgeIndex ${imposter.longestEdgeIndex} for edges length ${imposter.edges.length}` );
+	}
+
 	const baseLen = longestEdge.length;
 	const height = imposter.height;
 
+	// Calculate apex projection 'p' and center projection 'cx' relative to base
+	// Vertices of base are p1 and p2. Apex is the 3rd point.
+	const p1 = longestEdge.p1;
+	const p2 = longestEdge.p2;
+	
+	// Find p3 (apex)
+	let p3 = null;
+	for ( const p of imposter.points ) {
+		if ( p !== p1 && p !== p2 ) {
+			p3 = p;
+			break;
+		}
+	}
+	
+	// Unit vector of base
+	const dx = p2.x - p1.x;
+	const dy = p2.y - p1.y;
+	const lenSq = dx * dx + dy * dy;
+	
+	// Project (p3 - p1) onto base to get 'p'
+	// t = (p3-p1) . (p2-p1) / |p2-p1|
+	// But we work in local scalar coords on the line.
+	// p_proj = dot(p3-p1, base_dir)
+	const p_val = ( ( p3.x - p1.x ) * dx + ( p3.y - p1.y ) * dy ) / Math.sqrt( lenSq );
+	
+	// Project (center - p1) onto base to get 'cx'
+	const center = imposter.center;
+	const cx = ( ( center.x - p1.x ) * dx + ( center.y - p1.y ) * dy ) / Math.sqrt( lenSq );
+	
+	// Optimal spacing formula for flip-adjacent parallel edges
+	// S >= max( b + p - 2cx, 2cx - p ) + spacing
+	const term1 = baseLen + p_val - 2 * cx;
+	const term2 = 2 * cx - p_val;
+	const optimalSpacing = Math.max( term1, term2 ) + minSpacing;
+
 	// Compute rotation to align longest edge (base) with main axis
-	const edgeAngle = Math.atan2(
-		longestEdge.p2.y - longestEdge.p1.y,
-		longestEdge.p2.x - longestEdge.p1.x
-	);
+	const edgeAngle = Math.atan2( dy, dx );
 	// For horizontal: want base at 0°, for vertical: want base at 90°
 	const targetAngle = direction === 'horizontal' ? 0 : Math.PI / 2;
 	const rotation = ( targetAngle - edgeAngle ) * 180 / Math.PI;
 
-	// imposter.center is at height/2, so flipped triangles tessellate correctly
-	// Grid system uses imposter.center for rotation
-
 	return {
 		rotation: rotation,
-		mainOffset: baseLen / 2 + minSpacing, // Triangles interlock at half-base spacing
-		crossOffset: height + minSpacing, // Rows separated by full height
+		mainOffset: optimalSpacing,
+		crossOffset: height + minSpacing,
 		masonryOffset: 0,
 		flipAdjacent: true
 	};
