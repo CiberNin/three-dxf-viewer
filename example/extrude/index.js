@@ -12,6 +12,8 @@ import { offsetContoursFlat } from '../../src/utils/polygonOffset.js';
 import { exportAndDownload, exportGridDxf as exportGridDxfUtil } from '../../src/utils/dxfExporter.js';
 import { computeBoundingImposter } from '../../src/utils/boundingImposter.js';
 import { computeGridPositions, generateGridContours, generateGridImposters, optimizeGridSpacing } from '../../src/utils/gridLayout.js';
+import { PDFLoader } from '../../src/utils/pdfLoader.js';
+import { TransformGizmo2D } from '../../src/utils/transformGizmo2D.js';
 
 import './index.css';
 
@@ -94,6 +96,12 @@ let gridCrossOffsetController = null;
 let gridMasonryOffsetController = null;
 let gridRotationController = null;
 let gridFlipAdjacentController = null;
+
+// PDF overlay state
+let pdfLoader = null;
+let pdfMesh = null;
+let pdfGizmo = null;
+let pdfGroup = null; // Group to hold PDFs, rendered below DXF
 
 // Group for the main model (DXF + Extrusion) to allow rotation around custom center
 const modelGroup = new Group();
@@ -760,6 +768,59 @@ function rebuildGridVisualization() {
 	}
 }
 
+// Load a PDF file and add it to the scene
+async function loadPDF( file ) {
+	// Clean up previous PDF
+	if ( pdfLoader ) {
+		pdfLoader.dispose();
+		pdfLoader = null;
+	}
+	if ( pdfMesh && pdfGroup ) {
+		pdfGroup.remove( pdfMesh );
+		pdfMesh = null;
+	}
+
+	try {
+		pdfLoader = new PDFLoader();
+		pdfMesh = await pdfLoader.load( file );
+
+		// Position PDF below DXF layer
+		pdfMesh.renderOrder = -1;
+
+		// Add to PDF group
+		if ( !pdfGroup ) {
+			pdfGroup = new Group();
+			pdfGroup.name = 'pdf-group';
+			three.scene.add( pdfGroup );
+		}
+		pdfGroup.add( pdfMesh );
+
+		// Create gizmo if not exists
+		if ( !pdfGizmo ) {
+			pdfGizmo = new TransformGizmo2D( three.camera, three.renderer.domElement, three.scene, three.controls );
+			pdfGizmo.onChange = () => updateLayerSpacing();
+		} else {
+			pdfGizmo.setCamera( three.camera );
+		}
+
+		// Attach gizmo to PDF
+		pdfGizmo.attach( pdfMesh );
+
+		// Center PDF at origin initially
+		pdfMesh.position.set( 0, 0, 0 );
+
+		// Update layer positions
+		updateLayerSpacing();
+
+		console.log( `PDF loaded: ${pdfLoader.widthMm.toFixed( 1 )}mm x ${pdfLoader.heightMm.toFixed( 1 )}mm` );
+
+	} catch ( error ) {
+		console.error( 'Failed to load PDF:', error );
+		showError( 'Failed to load PDF: ' + error.message );
+	}
+}
+
+
 // Export grid to DXF
 function exportGridDxf() {
 	if ( !lastValidation ) {
@@ -979,7 +1040,7 @@ function updateLayerSpacing() {
 
 	let layerZ = 0;
 
-	// 1. Extrusion (Base)
+	// 1. Extrusion (Base) - bottom layer
 	if ( currentExtrudedMesh ) {
 		// Front face at layerZ
 		const thickness = ( params.thickness / unitScale ) * unitScale; // mm
@@ -987,11 +1048,17 @@ function updateLayerSpacing() {
 		layerZ += spacing;
 	}
 
-	// 2. DXF Layers
+	// 2. PDF Layer - above extrusion, below DXF
+	if ( pdfMesh ) {
+		pdfMesh.position.z = layerZ;
+		layerZ += spacing;
+	}
+
+	// 3. DXF Layers
 	if ( currentDXFGroup ) {
 		currentDXFGroup.position.z = 0; // Group at 0
 		for ( const layer of currentDXFGroup.children ) {
-			// Layers are children of Group. 
+			// Layers are children of Group.
 			// We move them locally. Local Z is scaled by Group Scale (unitScale).
 			// We want World Z offset = layerZ.
 			// So Local Z = layerZ / unitScale.
@@ -1000,25 +1067,25 @@ function updateLayerSpacing() {
 		}
 	}
 
-	// 3. Offset
+	// 4. Offset
 	if ( offsetGroup ) {
 		offsetGroup.position.z = layerZ;
 		layerZ += spacing;
 	}
 
-	// 4. Imposters
+	// 5. Imposters
 	if ( imposterGroup ) {
 		imposterGroup.position.z = layerZ;
 		layerZ += spacing;
 	}
 
-	// 5. Relief
+	// 6. Relief
 	if ( reliefGroup ) {
 		reliefGroup.position.z = layerZ;
 		layerZ += spacing;
 	}
 
-	// 6. Trace
+	// 7. Trace
 	if ( lineTracer ) {
 		lineTracer.zOffset = layerZ;
 	}
@@ -1082,7 +1149,13 @@ function createGUI() {
 
 	viewFolder.add( params, 'cameraMode', [ 'ortho', 'perspective' ] )
 		.name( 'Camera Mode' )
-		.onChange( value => three.setProjection( value ) );
+		.onChange( value => {
+			three.setProjection( value );
+			// Update gizmo camera reference
+			if ( pdfGizmo ) {
+				pdfGizmo.setCamera( three.camera );
+			}
+		} );
 
 	viewFolder.add( params, 'layerSpacing', 0, 100, 0.1 )
 		.name( 'Layer Spacing' )
@@ -1170,6 +1243,41 @@ function createGUI() {
 
 	gridFolder.add( { optimize: onOptimizeSpacing }, 'optimize' )
 		.name( 'Optimize Spacing' );
+
+	// PDF Overlay controls
+	const pdfFolder = gui.addFolder( 'PDF Overlay' );
+	pdfFolder.close();
+
+	// Hidden file input for PDF
+	const pdfInput = document.createElement( 'input' );
+	pdfInput.type = 'file';
+	pdfInput.accept = '.pdf';
+	pdfInput.style.display = 'none';
+	document.body.appendChild( pdfInput );
+
+	pdfInput.addEventListener( 'change', async ( e ) => {
+		const file = e.target.files[ 0 ];
+		if ( file ) {
+			await loadPDF( file );
+		}
+	} );
+
+	pdfFolder.add( { loadPDF: () => pdfInput.click() }, 'loadPDF' )
+		.name( 'Load PDF...' );
+
+	pdfFolder.add( { clearPDF: () => {
+		if ( pdfLoader ) {
+			pdfLoader.dispose();
+			pdfLoader = null;
+		}
+		if ( pdfMesh && pdfGroup ) {
+			pdfGroup.remove( pdfMesh );
+			pdfMesh = null;
+		}
+		if ( pdfGizmo ) {
+			pdfGizmo.detach();
+		}
+	} }, 'clearPDF' ).name( 'Clear PDF' );
 
 	// Apply initial lock state
 	three.setLockView( params.lockView );
@@ -1393,6 +1501,7 @@ async function init() {
 	// Add model group to scene
 	three.scene.add( modelGroup );
 
+
 	// Setup file input handler
 	const fileInput = document.getElementById( 'file-input' );
 	const fileNameDisplay = document.getElementById( 'file-name' );
@@ -1488,6 +1597,12 @@ if ( import.meta.hot ) {
 		if ( lineTracer ) {
 			lineTracer.stop();
 			lineTracer.dispose();
+		}
+		if ( pdfGizmo ) {
+			pdfGizmo.dispose();
+		}
+		if ( pdfLoader ) {
+			pdfLoader.dispose();
 		}
 	} );
 }
