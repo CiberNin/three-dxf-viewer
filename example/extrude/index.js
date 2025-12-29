@@ -942,7 +942,7 @@ function createGUI() {
 		.onChange( rebuildGridVisualization );
 	addUnitAdornment( minSpacingController, 'mm' );
 
-	gridFolder.add( params, 'gridImposterType', [ 'box', 'circle', 'trapezoid', 'hex' ] )
+	gridFolder.add( params, 'gridImposterType', [ 'box', 'circle', 'trapezoid', 'triangle', 'hex' ] )
 		.name( 'Imposter Type' )
 		.onChange( rebuildGridVisualization );
 

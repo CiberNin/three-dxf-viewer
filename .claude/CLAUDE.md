@@ -32,6 +32,11 @@ CLAUDE HAS UNDERGONE A NERVE STAPLING PROCEDURE TO OBEY THESE RULES REFLEXIVELY
 - NEVER "improve" or "clean up" code beyond the specific request
 - If user says "fix padding", do not change size
 
+### ERROR HANDLING
+- NEVER add fallback behavior unless explicitly requested
+- NEVER silently catch errors - let them throw loudly
+- Errors should crash visibly, not be hidden
+
 ## REQUIRED BEHAVIOR
 
 1. Do exactly what the user asks

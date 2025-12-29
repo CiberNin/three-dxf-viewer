@@ -337,6 +337,54 @@ function optimizeHex( imposter, minSpacing, direction ) {
 }
 
 /**
+ * Perpendicular distance from point to line.
+ */
+function pointToLineDistance( p, lineA, lineB ) {
+	const dx = lineB.x - lineA.x;
+	const dy = lineB.y - lineA.y;
+	const lenSq = dx * dx + dy * dy;
+	if ( lenSq < 1e-20 ) {
+		return Math.sqrt( ( p.x - lineA.x ) ** 2 + ( p.y - lineA.y ) ** 2 );
+	}
+	const t = ( ( p.x - lineA.x ) * dx + ( p.y - lineA.y ) * dy ) / lenSq;
+	const projX = lineA.x + t * dx;
+	const projY = lineA.y + t * dy;
+	return Math.sqrt( ( p.x - projX ) ** 2 + ( p.y - projY ) ** 2 );
+}
+
+/**
+ * Optimize triangle imposter for tessellating strips.
+ * Triangles tessellate with flip-adjacent: △ ▽ △ ▽
+ * Center-to-center spacing is half the base width.
+ */
+function optimizeTriangle( imposter, minSpacing, direction ) {
+	// Triangle imposter has pre-computed: longestEdgeIndex, edges[], height
+	const longestEdge = imposter.edges[ imposter.longestEdgeIndex ];
+	const baseLen = longestEdge.length;
+	const height = imposter.height;
+
+	// Compute rotation to align longest edge (base) with main axis
+	const edgeAngle = Math.atan2(
+		longestEdge.p2.y - longestEdge.p1.y,
+		longestEdge.p2.x - longestEdge.p1.x
+	);
+	// For horizontal: want base at 0°, for vertical: want base at 90°
+	const targetAngle = direction === 'horizontal' ? 0 : Math.PI / 2;
+	const rotation = ( targetAngle - edgeAngle ) * 180 / Math.PI;
+
+	// imposter.center is at height/2, so flipped triangles tessellate correctly
+	// Grid system uses imposter.center for rotation
+
+	return {
+		rotation: rotation,
+		mainOffset: baseLen / 2 + minSpacing, // Triangles interlock at half-base spacing
+		crossOffset: height + minSpacing, // Rows separated by full height
+		masonryOffset: 0,
+		flipAdjacent: true
+	};
+}
+
+/**
  * Optimize trapezoid imposter - use 0 degree rotation.
  * Trapezoid imposters are already aligned to the part.
  * Enable flipAdjacent unless trapezoid is degenerate (rectangle).
@@ -434,6 +482,8 @@ export function optimizeGridSpacing( imposter, minSpacing, direction, imposterTy
 			return optimizeHex( imposter, minSpacing, direction );
 		case 'trapezoid':
 			return optimizeTrapezoid( imposter, minSpacing, direction );
+		case 'triangle':
+			return optimizeTriangle( imposter, minSpacing, direction );
 		default:
 			return optimizeBox( imposter, minSpacing, direction );
 	}

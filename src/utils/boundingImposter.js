@@ -441,6 +441,286 @@ export function computeMinBoundingTrapezoid( points ) {
 }
 
 /**
+ * Perpendicular distance from point to line defined by two points.
+ */
+function pointToLineDistance( p, lineA, lineB ) {
+	const dx = lineB.x - lineA.x;
+	const dy = lineB.y - lineA.y;
+	const lenSq = dx * dx + dy * dy;
+	if ( lenSq < 1e-20 ) return dist( p, lineA );
+
+	// Project p onto line, get signed distance
+	const t = ( ( p.x - lineA.x ) * dx + ( p.y - lineA.y ) * dy ) / lenSq;
+	const projX = lineA.x + t * dx;
+	const projY = lineA.y + t * dy;
+	return Math.sqrt( ( p.x - projX ) ** 2 + ( p.y - projY ) ** 2 );
+}
+
+/**
+ * Compute minimum area bounding triangle.
+ * Uses O'Rourke-style algorithm: for each hull edge as potential base,
+ * find optimal supporting lines to form a triangle containing all points.
+ *
+ * @param {Array<{x: number, y: number}>} points - Input points
+ * @returns {{
+ *   points: Array<{x, y}>,
+ *   area: number,
+ *   center: {x, y},
+ *   centroid: {x, y},
+ *   edges: Array<{p1: {x,y}, p2: {x,y}, length: number}>,
+ *   longestEdgeIndex: number,
+ *   height: number
+ * }}
+ */
+export function computeMinBoundingTriangle( points ) {
+	if ( points.length === 0 ) {
+		throw new Error( 'computeMinBoundingTriangle: no points provided' );
+	}
+
+	const hull = convexHull( points );
+	console.log( 'computeMinBoundingTriangle: hull has', hull.length, 'points' );
+
+	if ( hull.length < 3 ) {
+		throw new Error( `computeMinBoundingTriangle: hull has only ${hull.length} points, need at least 3` );
+	}
+
+	const n = hull.length;
+	let minArea = Infinity;
+	let bestTriangle = null;
+
+	// For each edge of hull as potential base
+	for ( let i = 0; i < n; i++ ) {
+		const baseA = hull[ i ];
+		const baseB = hull[ ( i + 1 ) % n ];
+
+		// Edge direction and normal
+		const edgeDx = baseB.x - baseA.x;
+		const edgeDy = baseB.y - baseA.y;
+		const edgeLen = Math.sqrt( edgeDx * edgeDx + edgeDy * edgeDy );
+		if ( edgeLen < 1e-10 ) continue;
+
+		// Unit tangent and normal (normal points "into" the hull)
+		const tx = edgeDx / edgeLen;
+		const ty = edgeDy / edgeLen;
+		const nx = -ty;
+		const ny = tx;
+
+		// Find all vertices that are on the positive side of the base edge
+		// (these need to be enclosed by the triangle)
+		// Compute signed distances from edge
+		const signedDists = hull.map( p => {
+			return ( p.x - baseA.x ) * nx + ( p.y - baseA.y ) * ny;
+		} );
+
+		// Find max distance (height of triangle from this base)
+		const maxDist = Math.max( ...signedDists );
+		if ( maxDist < 1e-10 ) continue;
+
+		// Find the antipodal vertex (or vertices) at max distance
+		const antipodalIndices = [];
+		for ( let j = 0; j < n; j++ ) {
+			if ( Math.abs( signedDists[ j ] - maxDist ) < 1e-10 ) {
+				antipodalIndices.push( j );
+			}
+		}
+
+		// For left and right supporting lines:
+		// We need lines that pass through baseA (left) and baseB (right)
+		// and contain all hull points on the correct side
+
+		// For each hull vertex, compute the angle of the line from baseA to that vertex
+		// The left supporting line is the one with minimum "leftward" angle
+		// Similarly for right from baseB
+
+		// Transform to local frame where edge is x-axis, normal is y-axis
+		function toLocal( p ) {
+			const dx = p.x - baseA.x;
+			const dy = p.y - baseA.y;
+			return { x: dx * tx + dy * ty, y: dx * nx + dy * ny };
+		}
+
+		function toWorld( lp ) {
+			return {
+				x: baseA.x + lp.x * tx + lp.y * nx,
+				y: baseA.y + lp.x * ty + lp.y * ny
+			};
+		}
+
+		const localHull = hull.map( toLocal );
+		const localBaseB = toLocal( baseB );
+
+		// In local frame:
+		// - Base edge goes from (0,0) to (edgeLen, 0)
+		// - Hull points are at various (x, y) with y >= 0 for points on positive side
+		// - We need left line through (0,0) and right line through (edgeLen, 0)
+		// - Both lines must have all hull points on their "inside"
+
+		// We need to find the two supporting lines from the base endpoints that
+		// contain all hull points and meet at an apex above the base.
+		//
+		// Left line through (0,0): For each point (x,y), we need the point to be
+		// "to the right of or on" the line. The line y = m*x divides the plane.
+		// For the point to be on the right side: the line must pass through or above the point.
+		//
+		// Right line through (edgeLen, 0): Similarly.
+		//
+		// Simpler approach: find the two extreme angles from each base endpoint.
+
+		// From left endpoint (0,0), find the point that makes the steepest angle
+		// (most counter-clockwise from the positive x-axis, i.e., largest angle)
+		let maxAngleLeft = -Math.PI;
+		let leftApexCandidate = null;
+		for ( let j = 0; j < localHull.length; j++ ) {
+			const lp = localHull[ j ];
+			// Skip the base endpoints themselves
+			if ( Math.abs( lp.x ) < 1e-10 && Math.abs( lp.y ) < 1e-10 ) continue;
+			if ( Math.abs( lp.x - edgeLen ) < 1e-10 && Math.abs( lp.y ) < 1e-10 ) continue;
+
+			const angle = Math.atan2( lp.y, lp.x );
+			if ( angle > maxAngleLeft ) {
+				maxAngleLeft = angle;
+				leftApexCandidate = lp;
+			}
+		}
+
+		// From right endpoint (edgeLen, 0), find the point that makes the steepest angle
+		// (most clockwise from the negative x-axis when viewed from right endpoint)
+		let minAngleRight = Math.PI;
+		let rightApexCandidate = null;
+		for ( let j = 0; j < localHull.length; j++ ) {
+			const lp = localHull[ j ];
+			// Skip the base endpoints themselves
+			if ( Math.abs( lp.x ) < 1e-10 && Math.abs( lp.y ) < 1e-10 ) continue;
+			if ( Math.abs( lp.x - edgeLen ) < 1e-10 && Math.abs( lp.y ) < 1e-10 ) continue;
+
+			const angle = Math.atan2( lp.y, lp.x - edgeLen );
+			if ( angle < minAngleRight ) {
+				minAngleRight = angle;
+				rightApexCandidate = lp;
+			}
+		}
+
+		// Need valid candidates above the base (y > 0)
+		if ( !leftApexCandidate || !rightApexCandidate ) continue;
+		if ( maxAngleLeft <= 0 || minAngleRight >= Math.PI ) continue;
+
+		// Compute slopes for the two lines
+		const maxLeftSlope = Math.tan( maxAngleLeft );
+		const minRightSlope = Math.tan( minAngleRight );
+
+		// Lines must intersect above the base
+		if ( !isFinite( maxLeftSlope ) || !isFinite( minRightSlope ) ) continue;
+		if ( maxLeftSlope <= 0 ) continue; // Left line must go up-right
+		if ( minRightSlope >= 0 ) continue; // Right line must go up-left (negative slope from right endpoint)
+
+		// Apex is intersection of left and right lines:
+		// y = maxLeftSlope * x
+		// y = minRightSlope * (x - edgeLen)
+		// maxLeftSlope * x = minRightSlope * x - minRightSlope * edgeLen
+		// x * (maxLeftSlope - minRightSlope) = -minRightSlope * edgeLen
+		// x = -minRightSlope * edgeLen / (maxLeftSlope - minRightSlope)
+
+		const denom = maxLeftSlope - minRightSlope;
+		if ( Math.abs( denom ) < 1e-10 ) continue;
+
+		const apexX = -minRightSlope * edgeLen / denom;
+		const apexY = maxLeftSlope * apexX;
+
+		if ( apexY < 1e-10 ) continue; // Apex should be above base
+
+		// Triangle vertices in local frame: (0,0), (edgeLen, 0), (apexX, apexY)
+		const triArea = edgeLen * apexY / 2;
+
+		if ( triArea < minArea && triArea > 0 ) {
+			minArea = triArea;
+
+			// Convert back to world coordinates
+			const v0 = toWorld( { x: 0, y: 0 } );
+			const v1 = toWorld( { x: edgeLen, y: 0 } );
+			const v2 = toWorld( { x: apexX, y: apexY } );
+
+			bestTriangle = {
+				vertices: [ v0, v1, v2 ],
+				area: triArea,
+				baseEdgeIndex: i,
+				height: apexY,
+				baseLen: edgeLen
+			};
+		}
+	}
+
+	if ( !bestTriangle ) {
+		throw new Error( 'computeMinBoundingTriangle: NO VALID TRIANGLE FOUND - algorithm bug' );
+	}
+
+	// Build final result
+	const v = bestTriangle.vertices;
+
+	// Compute edges with lengths
+	const edges = [
+		{ p1: v[ 0 ], p2: v[ 1 ], length: dist( v[ 0 ], v[ 1 ] ) },
+		{ p1: v[ 1 ], p2: v[ 2 ], length: dist( v[ 1 ], v[ 2 ] ) },
+		{ p1: v[ 2 ], p2: v[ 0 ], length: dist( v[ 2 ], v[ 0 ] ) }
+	];
+
+	// Find longest edge
+	let longestEdgeIndex = 0;
+	let longestLen = 0;
+	for ( let i = 0; i < 3; i++ ) {
+		if ( edges[ i ].length > longestLen ) {
+			longestLen = edges[ i ].length;
+			longestEdgeIndex = i;
+		}
+	}
+
+	// Compute height (perpendicular distance from apex to longest edge)
+	const longestEdge = edges[ longestEdgeIndex ];
+	const apexIdx = ( longestEdgeIndex + 2 ) % 3;
+	const apex = v[ apexIdx ];
+	const height = pointToLineDistance( apex, longestEdge.p1, longestEdge.p2 );
+
+	// Compute centroid
+	const centroid = {
+		x: ( v[ 0 ].x + v[ 1 ].x + v[ 2 ].x ) / 3,
+		y: ( v[ 0 ].y + v[ 1 ].y + v[ 2 ].y ) / 3
+	};
+
+	// Compute center for tessellation: midpoint of height
+	// This is the point at h/2 along the perpendicular from base midpoint toward apex
+	const baseMid = {
+		x: ( longestEdge.p1.x + longestEdge.p2.x ) / 2,
+		y: ( longestEdge.p1.y + longestEdge.p2.y ) / 2
+	};
+
+	// Direction from baseMid toward apex
+	const toApexDx = apex.x - baseMid.x;
+	const toApexDy = apex.y - baseMid.y;
+	const toApexLen = Math.sqrt( toApexDx * toApexDx + toApexDy * toApexDy );
+
+	let center;
+	if ( toApexLen > 1e-10 ) {
+		// Center is at h/2 from base along perpendicular toward apex
+		const scale = height / 2 / toApexLen;
+		center = {
+			x: baseMid.x + toApexDx * scale,
+			y: baseMid.y + toApexDy * scale
+		};
+	} else {
+		center = baseMid;
+	}
+
+	return {
+		points: v,
+		area: bestTriangle.area,
+		center: center,
+		centroid: centroid,
+		edges: edges,
+		longestEdgeIndex: longestEdgeIndex,
+		height: height
+	};
+}
+
+/**
  * Compute minimum area bounding regular hexagon.
  * For a regular hexagon centered at point C with rotation θ:
  * - 6 vertices at angles θ + i*60° from center, distance R (circumradius)
@@ -642,6 +922,8 @@ export function computeBoundingImposter( points, type ) {
 			return computeMinBoundingCircle( points );
 		case 'trapezoid':
 			return computeMinBoundingTrapezoid( points );
+		case 'triangle':
+			return computeMinBoundingTriangle( points );
 		case 'hex':
 			return computeMinBoundingHex( points );
 		default:
