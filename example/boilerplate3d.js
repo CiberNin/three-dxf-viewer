@@ -29,6 +29,13 @@ export class Boilerplate3D {
 		// Model bounds for constraining camera
 		this.modelBounds = null;
 
+		// Animation frame ID for cleanup
+		this._animationFrameId = null;
+		this._disposed = false;
+		this._instanceId = Math.random().toString( 36 ).substr( 2, 6 );
+
+		console.log( 'Boilerplate3D created, instance:', this._instanceId );
+
 		this.loadScene();
 		this.animate();
 
@@ -36,9 +43,33 @@ export class Boilerplate3D {
 
 	}
 
+	dispose() {
+		console.log( 'Boilerplate3D disposing, instance:', this._instanceId );
+		this._disposed = true;
+		if ( this._animationFrameId ) {
+			cancelAnimationFrame( this._animationFrameId );
+		}
+		if ( this._resizeHandler ) {
+			window.removeEventListener( 'resize', this._resizeHandler );
+		}
+		if ( this.controls ) {
+			this.controls.dispose();
+		}
+		if ( this.renderer ) {
+			this.renderer.dispose();
+		}
+		if ( this.container && this.container.parentNode ) {
+			this.container.parentNode.removeChild( this.container );
+		}
+	}
+
 	loadScene() {
-	
-		// dom
+
+		// dom - reuse existing container if present (for HMR)
+		let existingContainer = document.getElementById( 'canvas3d' );
+		if ( existingContainer ) {
+			existingContainer.remove();
+		}
 		this.container = document.createElement( 'div' );
 		this.container.id = 'canvas3d';
 		document.body.appendChild( this.container );
@@ -121,8 +152,8 @@ export class Boilerplate3D {
 			this.camera.updateProjectionMatrix();
 		}
 
-		//resize
-		window.addEventListener( 'resize', () => {
+		//resize - store handler for cleanup
+		this._resizeHandler = () => {
 			const width = window.innerWidth - this.panelWidth;
 			const height = window.innerHeight;
 			const aspect = width / height;
@@ -132,7 +163,8 @@ export class Boilerplate3D {
 			this.camera.right = verticalSize * aspect;
 			this.camera.updateProjectionMatrix();
 			this.renderer.setSize( width, height );
-		} );
+		};
+		window.addEventListener( 'resize', this._resizeHandler );
 	}
 
 	addDXF( dxf ) {
@@ -247,9 +279,16 @@ export class Boilerplate3D {
 
 		// Store model bounds for camera constraint
 		this.modelBounds = box.clone();
+
+		// Debug: verify final camera state
+		console.log( 'centerCamera COMPLETE - frustum L/R/T/B:', this.camera.left, this.camera.right, this.camera.top, this.camera.bottom );
+		console.log( 'centerCamera COMPLETE - zoom:', this.camera.zoom, 'homeZoom:', this.homeZoom );
 	}
 
 	clear() {
+		// Reset home view state so constraints don't apply until new centerCamera
+		this._homeInitialized = false;
+
 		for( let i = this.scene.children.length - 1; i >= 0; i-- ) {
 			let obj = this.scene.children[i];
 			// Preserve lights and grid
@@ -304,9 +343,28 @@ export class Boilerplate3D {
 		this._updatingFromHandler = true;
 
 		// Clamp zoom to not go below home
-		if ( currentZoom < this.homeZoom ) {
-			this.camera.zoom = this.homeZoom;
-			this.camera.updateProjectionMatrix();
+		// In 3D mode, "fit" is achieved via frustum size with zoom=1, so we
+		// compare effective frustum size instead of raw zoom
+		if ( this.enable3DMode ) {
+			// In 3D mode, smaller zoom = zoomed out. Prevent zooming out past home view.
+			// Effective view size = frustum size / zoom. Larger = more zoomed out.
+			// Home view size = homeFrustumSize / homeZoom = homeFrustumSize (since homeZoom=1)
+			// Current view size = camera.top / currentZoom
+			// Prevent current view size from exceeding home view size
+			const homeViewSize = this.homeFrustumSize;
+			const currentViewSize = this.camera.top / currentZoom;
+			if ( currentViewSize > homeViewSize ) {
+				// Clamp to home view size: camera.top / newZoom = homeViewSize
+				// newZoom = camera.top / homeViewSize
+				this.camera.zoom = this.camera.top / homeViewSize;
+				this.camera.updateProjectionMatrix();
+			}
+		} else {
+			// 2D mode: simple zoom constraint
+			if ( currentZoom < this.homeZoom ) {
+				this.camera.zoom = this.homeZoom;
+				this.camera.updateProjectionMatrix();
+			}
 		}
 
 		// Constrain camera target (center) to model bounds
@@ -331,7 +389,8 @@ export class Boilerplate3D {
 	}
 
 	animate() {
-		requestAnimationFrame( () => { this.animate(); } );
+		if ( this._disposed ) return;
+		this._animationFrameId = requestAnimationFrame( () => { this.animate(); } );
 		this.controls.update();
 
 		// Update grid uniforms based on camera zoom
@@ -348,10 +407,11 @@ export class Boilerplate3D {
 		const width = window.innerWidth - this.panelWidth;
 		const height = window.innerHeight;
 
-		// Debug log once
-		if ( !this._animateLogged ) {
-			console.log( 'animate - main viewport (CSS):', width, 'x', height );
-			this._animateLogged = true;
+		// Debug log for first 5 frames
+		if ( !this._animateLogCount ) this._animateLogCount = 0;
+		if ( this._animateLogCount < 5 ) {
+			console.log( 'animate frame', this._animateLogCount, '- frustum:', this.camera.left.toFixed( 2 ), this.camera.right.toFixed( 2 ), this.camera.top.toFixed( 2 ), this.camera.bottom.toFixed( 2 ) );
+			this._animateLogCount++;
 		}
 
 		// Render main scene to full canvas

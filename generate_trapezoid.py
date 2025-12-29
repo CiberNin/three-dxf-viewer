@@ -20,18 +20,22 @@ doc.units = units.IN
 msp = doc.modelspace()
 
 # Trapezoid dimensions (approximately 1 foot / 12 inches)
+# ASYMMETRIC trapezoid - left side has steeper slope than right side
 bottom_width = 14.0
 top_width = 8.0
 height = 10.0
 corner_radius = 1.5
 
 # Calculate trapezoid vertices (before rounding)
-offset = (bottom_width - top_width) / 2
+# Asymmetric: left offset is smaller (steeper slope), right offset is larger (shallower slope)
+total_offset = bottom_width - top_width  # = 6.0
+left_offset = 1.5   # steeper left slope
+right_offset = total_offset - left_offset  # = 4.5, shallower right slope
 
-p0 = (0, 0)                          # bottom-left (will be rounded)
-p1 = (bottom_width, 0)               # bottom-right
-p2 = (bottom_width - offset, height) # top-right
-p3 = (offset, height)                # top-left
+p0 = (0, 0)                              # bottom-left (will be rounded)
+p1 = (bottom_width, 0)                   # bottom-right
+p2 = (bottom_width - right_offset, height)  # top-right (further inward)
+p3 = (left_offset, height)               # top-left (less inward)
 
 def normalize(v):
     length = math.sqrt(v[0]**2 + v[1]**2)

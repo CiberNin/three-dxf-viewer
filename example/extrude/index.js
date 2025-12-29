@@ -5,7 +5,13 @@ import { LineTracer } from '../lineTracer.js';
 import { Line2 } from 'three/examples/jsm/lines/Line2.js';
 import { LineGeometry } from 'three/examples/jsm/lines/LineGeometry.js';
 import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js';
+import { Group } from 'three';
 import GUI from 'lil-gui';
+
+import { offsetContoursFlat } from '../../src/utils/polygonOffset.js';
+import { exportAndDownload, exportGridDxf as exportGridDxfUtil } from '../../src/utils/dxfExporter.js';
+import { computeBoundingImposter } from '../../src/utils/boundingImposter.js';
+import { computeGridPositions, generateGridContours, generateGridImposters, optimizeGridSpacing } from '../../src/utils/gridLayout.js';
 
 import './index.css';
 
@@ -47,11 +53,42 @@ const params = {
 	traceSegmentLength: 2.0,
 	traceFadeMs: 5000,
 	traceWidth: 10,
-	lockView: true
+	lockView: true,
+	// Offset/kerf compensation params
+	offsetAmount: 0.1,
+	showOffset: true,
+	// Grid layout params
+	showGrid: false,
+	gridDirection: 'horizontal',
+	gridMainOffset: 50,
+	gridCrossOffset: 50,
+	gridMasonryOffset: 0,
+	gridRotation: 0,
+	gridFlipAdjacent: false,
+	gridMinSpacing: 5,
+	gridImposterType: 'box',
+	showImposters: true,
+	exportImposters: true
 };
 
 // Store Line2 materials for updating line width
 let line2Materials = [];
+
+// Offset visualization group and materials
+let offsetGroup = null;
+let offsetMaterials = [];
+
+// Grid visualization groups and materials
+let gridGroup = null;
+let gridMaterials = [];
+let imposterGroup = null;
+let imposterMaterials = [];
+let currentImposter = null;
+let gridMainOffsetController = null;
+let gridCrossOffsetController = null;
+let gridMasonryOffsetController = null;
+let gridRotationController = null;
+let gridFlipAdjacentController = null;
 
 // LocalStorage keys for persistence
 const STORAGE_KEY_DXF = 'dxf-extrude-last-file';
@@ -252,6 +289,460 @@ function toggleLockView( enabled ) {
 	three.setLockView( enabled );
 }
 
+// Rebuild offset visualization
+function rebuildOffsetVisualization() {
+	// Remove old offset group
+	if ( offsetGroup ) {
+		three.scene.remove( offsetGroup );
+		offsetGroup.traverse( ( child ) => {
+			if ( child.geometry ) child.geometry.dispose();
+			if ( child.material ) child.material.dispose();
+		} );
+		offsetGroup = null;
+		offsetMaterials = [];
+	}
+
+	if ( !params.showOffset || !lastValidation || params.offsetAmount === 0 ) {
+		return;
+	}
+
+	// Convert mm to DXF units
+	const unitScale = viewer.getUnitScale();
+	const offsetInDxfUnits = params.offsetAmount / unitScale;
+
+	// Compute offset contours
+	const offsetContours = offsetContoursFlat(
+		lastValidation.outer,
+		lastValidation.holes,
+		offsetInDxfUnits
+	);
+
+	if ( !offsetContours || offsetContours.length === 0 ) {
+		console.warn( 'Offset resulted in empty geometry' );
+		return;
+	}
+
+	offsetGroup = new Group();
+	offsetGroup.name = 'offset-visualization';
+
+	for ( const contour of offsetContours ) {
+		if ( !contour.points || contour.points.length < 2 ) continue;
+
+		// Build position array (close the loop)
+		const posArray = [];
+		for ( const p of contour.points ) {
+			posArray.push( p.x * unitScale, p.y * unitScale, 0.01 ); // Slight z offset to avoid z-fighting
+		}
+		// Close the loop
+		posArray.push(
+			contour.points[ 0 ].x * unitScale,
+			contour.points[ 0 ].y * unitScale,
+			0.01
+		);
+
+		const lineGeometry = new LineGeometry();
+		lineGeometry.setPositions( posArray );
+
+		// Green color for offset visualization
+		const lineMaterial = new LineMaterial( {
+			color: 0x00ff00,
+			linewidth: params.lineWidth,
+			depthTest: true,
+			polygonOffset: true,
+			polygonOffsetFactor: -2,
+			polygonOffsetUnits: -2
+		} );
+		lineMaterial.resolution.set( window.innerWidth - PANEL_WIDTH, window.innerHeight );
+		offsetMaterials.push( lineMaterial );
+
+		const line2 = new Line2( lineGeometry, lineMaterial );
+		line2.computeLineDistances();
+		line2.renderOrder = 2;
+
+		offsetGroup.add( line2 );
+	}
+
+	three.scene.add( offsetGroup );
+}
+
+// Toggle offset display
+function toggleOffsetDisplay( enabled ) {
+	params.showOffset = enabled;
+	rebuildOffsetVisualization();
+}
+
+// Update offset amount
+function updateOffsetAmount() {
+	rebuildOffsetVisualization();
+}
+
+// Export offset DXF
+function exportOffsetDxf() {
+	if ( !lastValidation ) {
+		showError( 'No DXF loaded' );
+		return;
+	}
+
+	// Convert mm to DXF units
+	const unitScale = viewer.getUnitScale();
+	const offsetInDxfUnits = params.offsetAmount / unitScale;
+
+	const offsetContours = offsetContoursFlat(
+		lastValidation.outer,
+		lastValidation.holes,
+		offsetInDxfUnits
+	);
+
+	if ( !offsetContours || offsetContours.length === 0 ) {
+		showError( 'Offset resulted in empty geometry' );
+		return;
+	}
+
+	// Get unit name from viewer
+	const unitName = viewer.unitName || 'Inches';
+
+	// Generate filename from original file name if available
+	const originalName = document.getElementById( 'file-name' )?.textContent || 'shape';
+	const baseName = originalName.replace( /\.dxf$/i, '' );
+	const filename = `${baseName}_offset_${params.offsetAmount}.dxf`;
+
+	exportAndDownload( offsetContours, filename, { units: unitName } );
+}
+
+// Compute imposter for current part
+function computeCurrentImposter() {
+	if ( !lastValidation || !lastValidation.outer ) {
+		currentImposter = null;
+		return;
+	}
+
+	// Collect all points from outer and holes
+	const allPoints = [ ...lastValidation.outer.points ];
+	for ( const hole of ( lastValidation.holes || [] ) ) {
+		allPoints.push( ...hole.points );
+	}
+
+	currentImposter = computeBoundingImposter( allPoints, params.gridImposterType );
+}
+
+// Get part contours in the format needed for grid layout
+function getPartContours() {
+	if ( !lastValidation ) return [];
+
+	const contours = [];
+
+	if ( lastValidation.outer && lastValidation.outer.points ) {
+		contours.push( { points: lastValidation.outer.points, isHole: false } );
+	}
+
+	for ( const hole of ( lastValidation.holes || [] ) ) {
+		if ( hole.points ) {
+			contours.push( { points: hole.points, isHole: true } );
+		}
+	}
+
+	return contours;
+}
+
+// Get part center for rotation
+function getPartCenter() {
+	// Use imposter center for rotation - this is critical for flip-adjacent
+	// nesting to work properly. The imposter geometry defines how shapes
+	// interlock when flipped, so rotation must be around imposter center.
+	if ( currentImposter && currentImposter.center ) {
+		return currentImposter.center;
+	}
+
+	// Fallback: compute from outer bounds
+	if ( lastValidation && lastValidation.outer && lastValidation.outer.points ) {
+		const pts = lastValidation.outer.points;
+		const minX = Math.min( ...pts.map( p => p.x ) );
+		const maxX = Math.max( ...pts.map( p => p.x ) );
+		const minY = Math.min( ...pts.map( p => p.y ) );
+		const maxY = Math.max( ...pts.map( p => p.y ) );
+		return { x: ( minX + maxX ) / 2, y: ( minY + maxY ) / 2 };
+	}
+
+	return { x: 0, y: 0 };
+}
+
+// Rebuild grid visualization
+function rebuildGridVisualization() {
+	// Remove old grid group
+	if ( gridGroup ) {
+		three.scene.remove( gridGroup );
+		gridGroup.traverse( ( child ) => {
+			if ( child.geometry ) child.geometry.dispose();
+			if ( child.material ) child.material.dispose();
+		} );
+		gridGroup = null;
+		gridMaterials = [];
+	}
+
+	// Remove old imposter group
+	if ( imposterGroup ) {
+		three.scene.remove( imposterGroup );
+		imposterGroup.traverse( ( child ) => {
+			if ( child.geometry ) child.geometry.dispose();
+			if ( child.material ) child.material.dispose();
+		} );
+		imposterGroup = null;
+		imposterMaterials = [];
+	}
+
+	if ( !params.showGrid || !lastValidation ) {
+		return;
+	}
+
+	// Compute imposter if needed
+	computeCurrentImposter();
+
+	const unitScale = viewer.getUnitScale();
+
+
+	// Compute grid positions with auto-clamped spacing
+	const gridResult = computeGridPositions( {
+		mainOffset: params.gridMainOffset / unitScale,
+		crossOffset: params.gridCrossOffset / unitScale,
+		masonryOffset: params.gridMasonryOffset / unitScale,
+		rotation: params.gridRotation,
+		flipAdjacent: params.gridFlipAdjacent,
+		direction: params.gridDirection,
+		minSpacing: params.gridMinSpacing / unitScale,
+		imposter: currentImposter,
+		rows: 3,
+		cols: 3
+	} );
+
+
+	// Update GUI to show clamped values
+	if ( gridMainOffsetController ) {
+		const clampedMain = gridResult.clampedMainOffset * unitScale;
+		if ( Math.abs( clampedMain - params.gridMainOffset ) > 0.01 ) {
+			params.gridMainOffset = clampedMain;
+			gridMainOffsetController.updateDisplay();
+		}
+	}
+	if ( gridCrossOffsetController ) {
+		const clampedCross = gridResult.clampedCrossOffset * unitScale;
+		if ( Math.abs( clampedCross - params.gridCrossOffset ) > 0.01 ) {
+			params.gridCrossOffset = clampedCross;
+			gridCrossOffsetController.updateDisplay();
+		}
+	}
+
+	const partContours = getPartContours();
+	const partCenter = getPartCenter();
+
+	// Generate grid contours
+	const gridContours = generateGridContours( {
+		contours: partContours,
+		positions: gridResult.positions,
+		center: partCenter
+	} );
+
+	// Create grid visualization group
+	gridGroup = new Group();
+	gridGroup.name = 'grid-visualization';
+
+	for ( const contour of gridContours ) {
+		if ( !contour.points || contour.points.length < 2 ) continue;
+
+		// Skip center part (index 4 in 3x3 grid) - the original is already displayed
+		if ( contour.gridIndex === 4 ) continue;
+
+		const posArray = [];
+		for ( const p of contour.points ) {
+			posArray.push( p.x * unitScale, p.y * unitScale, 0.02 );
+		}
+		// Close the loop
+		posArray.push(
+			contour.points[ 0 ].x * unitScale,
+			contour.points[ 0 ].y * unitScale,
+			0.02
+		);
+
+		const lineGeometry = new LineGeometry();
+		lineGeometry.setPositions( posArray );
+
+		// Use same color as original part lines (white/black)
+		const lineMaterial = new LineMaterial( {
+			color: 0xffffff,
+			linewidth: params.lineWidth * 0.7, // Slightly thinner for grid copies
+			depthTest: true,
+			transparent: true,
+			opacity: 0.6
+		} );
+		lineMaterial.resolution.set( window.innerWidth - PANEL_WIDTH, window.innerHeight );
+		gridMaterials.push( lineMaterial );
+
+		const line2 = new Line2( lineGeometry, lineMaterial );
+		line2.computeLineDistances();
+		line2.renderOrder = 3;
+
+		gridGroup.add( line2 );
+	}
+
+	three.scene.add( gridGroup );
+
+	// Generate and display imposters if enabled
+	if ( params.showImposters && currentImposter ) {
+		const imposterContours = generateGridImposters( {
+			imposter: currentImposter,
+			positions: gridResult.positions,
+			center: partCenter
+		} );
+
+		imposterGroup = new Group();
+		imposterGroup.name = 'imposter-visualization';
+
+		for ( const contour of imposterContours ) {
+			if ( !contour.points || contour.points.length < 2 ) continue;
+
+			const posArray = [];
+			for ( const p of contour.points ) {
+				posArray.push( p.x * unitScale, p.y * unitScale, 0.015 );
+			}
+			// Close the loop
+			posArray.push(
+				contour.points[ 0 ].x * unitScale,
+				contour.points[ 0 ].y * unitScale,
+				0.015
+			);
+
+			const lineGeometry = new LineGeometry();
+			lineGeometry.setPositions( posArray );
+
+			// Purple color for imposters
+			const lineMaterial = new LineMaterial( {
+				color: 0x9900ff,
+				linewidth: params.lineWidth * 0.5,
+				depthTest: true,
+				transparent: true,
+				opacity: 0.5
+			} );
+			lineMaterial.resolution.set( window.innerWidth - PANEL_WIDTH, window.innerHeight );
+			imposterMaterials.push( lineMaterial );
+
+			const line2 = new Line2( lineGeometry, lineMaterial );
+			line2.computeLineDistances();
+			line2.renderOrder = 2;
+
+			imposterGroup.add( line2 );
+		}
+
+		three.scene.add( imposterGroup );
+	}
+}
+
+// Export grid to DXF
+function exportGridDxf() {
+	if ( !lastValidation ) {
+		showError( 'No DXF loaded' );
+		return;
+	}
+
+	computeCurrentImposter();
+
+	const unitScale = viewer.getUnitScale();
+
+	// Compute grid positions
+	const gridResult = computeGridPositions( {
+		mainOffset: params.gridMainOffset / unitScale,
+		crossOffset: params.gridCrossOffset / unitScale,
+		masonryOffset: params.gridMasonryOffset / unitScale,
+		rotation: params.gridRotation,
+		flipAdjacent: params.gridFlipAdjacent,
+		direction: params.gridDirection,
+		minSpacing: params.gridMinSpacing / unitScale,
+		imposter: currentImposter,
+		rows: 3,
+		cols: 3
+	} );
+
+	const partContours = getPartContours();
+	const partCenter = getPartCenter();
+
+	// Generate all grid contours
+	const gridContours = generateGridContours( {
+		contours: partContours,
+		positions: gridResult.positions,
+		center: partCenter
+	} );
+
+	// Generate imposter contours if needed
+	let imposterContours = [];
+	if ( params.exportImposters && currentImposter ) {
+		imposterContours = generateGridImposters( {
+			imposter: currentImposter,
+			positions: gridResult.positions,
+			center: partCenter
+		} );
+	}
+
+	// Get unit name and generate filename
+	const unitName = viewer.unitName || 'Inches';
+	const originalName = document.getElementById( 'file-name' )?.textContent || 'shape';
+	const baseName = originalName.replace( /\.dxf$/i, '' );
+	const filename = `${baseName}_grid_3x3.dxf`;
+
+	exportGridDxfUtil( {
+		partContours: gridContours,
+		imposterContours: imposterContours,
+		includeImposters: params.exportImposters,
+		units: unitName,
+		filename: filename
+	} );
+}
+
+// Optimize grid spacing parameters
+function onOptimizeSpacing() {
+	if ( !lastValidation ) {
+		showError( 'No DXF loaded' );
+		return;
+	}
+
+	computeCurrentImposter();
+
+	if ( !currentImposter ) {
+		showError( 'No imposter computed' );
+		return;
+	}
+
+	const unitScale = viewer.getUnitScale();
+
+	// Run optimization
+	const optimal = optimizeGridSpacing(
+		currentImposter,
+		params.gridMinSpacing / unitScale,
+		params.gridDirection,
+		params.gridImposterType
+	);
+
+	console.log( 'optimal returned:', optimal );
+	console.log( 'unitScale:', unitScale );
+	console.log( 'mainOffset after scale:', optimal.mainOffset * unitScale );
+
+	// Apply optimized values (convert back to display units)
+	params.gridRotation = optimal.rotation;
+	params.gridMainOffset = optimal.mainOffset * unitScale;
+	params.gridCrossOffset = optimal.crossOffset * unitScale;
+	params.gridMasonryOffset = optimal.masonryOffset * unitScale;
+	params.gridFlipAdjacent = optimal.flipAdjacent;
+
+	console.log( 'params.gridMainOffset after assignment:', params.gridMainOffset );
+
+	// Update GUI displays
+	if ( gridRotationController ) gridRotationController.updateDisplay();
+	if ( gridMainOffsetController ) gridMainOffsetController.updateDisplay();
+	if ( gridCrossOffsetController ) gridCrossOffsetController.updateDisplay();
+	if ( gridMasonryOffsetController ) gridMasonryOffsetController.updateDisplay();
+	if ( gridFlipAdjacentController ) gridFlipAdjacentController.updateDisplay();
+
+	// Rebuild visualization with optimized params
+	rebuildGridVisualization();
+}
+
 // Rebuild extrusion with current thickness (skipCenterCamera = true when just changing thickness)
 function rebuildExtrusion( skipCenterCamera = false ) {
 	if ( !viewer.lastDXF ) return;
@@ -396,6 +887,78 @@ function createGUI() {
 		.name( 'Lock View' )
 		.onChange( toggleLockView );
 
+	// Offset/Kerf compensation controls
+	const offsetFolder = gui.addFolder( 'Kerf Offset' );
+
+	const offsetAmountController = offsetFolder.add( params, 'offsetAmount', -50, 50, 0.01 )
+		.name( 'Offset Amount' )
+		.onChange( updateOffsetAmount );
+	addUnitAdornment( offsetAmountController, 'mm' );
+
+	offsetFolder.add( params, 'showOffset' )
+		.name( 'Show Offset' )
+		.onChange( toggleOffsetDisplay );
+
+	offsetFolder.add( { export: exportOffsetDxf }, 'export' )
+		.name( 'Export DXF' );
+
+	// Grid Layout controls
+	const gridFolder = gui.addFolder( 'Grid Layout' );
+
+	gridFolder.add( params, 'showGrid' )
+		.name( 'Show Grid' )
+		.onChange( rebuildGridVisualization );
+
+	gridFolder.add( params, 'gridDirection', [ 'horizontal', 'vertical' ] )
+		.name( 'Direction' )
+		.onChange( rebuildGridVisualization );
+
+	gridMainOffsetController = gridFolder.add( params, 'gridMainOffset', 0, 500, 0.5 )
+		.name( 'Main Offset' )
+		.onChange( rebuildGridVisualization );
+	addUnitAdornment( gridMainOffsetController, 'mm' );
+
+	gridCrossOffsetController = gridFolder.add( params, 'gridCrossOffset', 0, 500, 0.5 )
+		.name( 'Cross Offset' )
+		.onChange( rebuildGridVisualization );
+	addUnitAdornment( gridCrossOffsetController, 'mm' );
+
+	gridMasonryOffsetController = gridFolder.add( params, 'gridMasonryOffset', -200, 200, 0.5 )
+		.name( 'Masonry Offset' )
+		.onChange( rebuildGridVisualization );
+	addUnitAdornment( gridMasonryOffsetController, 'mm' );
+
+	gridRotationController = gridFolder.add( params, 'gridRotation', 0, 360, 1 )
+		.name( 'Rotation' )
+		.onChange( rebuildGridVisualization );
+	addUnitAdornment( gridRotationController, '°' );
+
+	gridFlipAdjacentController = gridFolder.add( params, 'gridFlipAdjacent' )
+		.name( 'Flip Adjacent' )
+		.onChange( rebuildGridVisualization );
+
+	const minSpacingController = gridFolder.add( params, 'gridMinSpacing', 0, 100, 0.5 )
+		.name( 'Min Spacing' )
+		.onChange( rebuildGridVisualization );
+	addUnitAdornment( minSpacingController, 'mm' );
+
+	gridFolder.add( params, 'gridImposterType', [ 'box', 'circle', 'trapezoid', 'hex' ] )
+		.name( 'Imposter Type' )
+		.onChange( rebuildGridVisualization );
+
+	gridFolder.add( params, 'showImposters' )
+		.name( 'Show Imposters' )
+		.onChange( rebuildGridVisualization );
+
+	gridFolder.add( params, 'exportImposters' )
+		.name( 'Export Imposters' );
+
+	gridFolder.add( { export: exportGridDxf }, 'export' )
+		.name( 'Export Grid DXF' );
+
+	gridFolder.add( { optimize: onOptimizeSpacing }, 'optimize' )
+		.name( 'Optimize Spacing' );
+
 	// Apply initial lock state
 	three.setLockView( params.lockView );
 
@@ -427,6 +990,13 @@ async function loadFile( file, saveToStorage = true ) {
 	currentExtrudedMesh = null;
 	lastValidation = null;
 	line2Materials = [];
+	offsetGroup = null;
+	offsetMaterials = [];
+	gridGroup = null;
+	gridMaterials = [];
+	imposterGroup = null;
+	imposterMaterials = [];
+	currentImposter = null;
 
 	try {
 		// Load and parse DXF
@@ -476,6 +1046,13 @@ async function loadFromText( text, fileName ) {
 	currentExtrudedMesh = null;
 	lastValidation = null;
 	line2Materials = [];
+	offsetGroup = null;
+	offsetMaterials = [];
+	gridGroup = null;
+	gridMaterials = [];
+	imposterGroup = null;
+	imposterMaterials = [];
+	currentImposter = null;
 
 	try {
 		// Load and parse DXF from text
@@ -544,6 +1121,16 @@ async function finishLoading( dxf ) {
 	await updateMessage( 'Creating 3D extrusion...' );
 	rebuildExtrusion( false ); // Center camera on initial load
 
+	// Build offset visualization if enabled
+	if ( params.showOffset ) {
+		rebuildOffsetVisualization();
+	}
+
+	// Build grid visualization if enabled
+	if ( params.showGrid ) {
+		rebuildGridVisualization();
+	}
+
 	// Start trace animation if enabled by default
 	if ( params.traceAnimation ) {
 		toggleTraceAnimation( true );
@@ -554,7 +1141,7 @@ async function finishLoading( dxf ) {
 }
 
 // Initialize the application
-function init() {
+async function init() {
 	// Create loading indicator
 	createLoadingIndicator();
 
@@ -590,7 +1177,7 @@ function init() {
 		const savedDXF = localStorage.getItem( STORAGE_KEY_DXF );
 		const savedName = localStorage.getItem( STORAGE_KEY_NAME );
 		if ( savedDXF ) {
-			loadFromText( savedDXF, savedName );
+			await loadFromText( savedDXF, savedName );
 		}
 	} catch ( e ) {
 		console.warn( 'Could not restore DXF from localStorage:', e );
@@ -609,6 +1196,21 @@ window.addEventListener( 'resize', () => {
 		material.resolution.set( width, height );
 	}
 
+	// Update offset material resolutions
+	for ( const material of offsetMaterials ) {
+		material.resolution.set( width, height );
+	}
+
+	// Update grid material resolutions
+	for ( const material of gridMaterials ) {
+		material.resolution.set( width, height );
+	}
+
+	// Update imposter material resolutions
+	for ( const material of imposterMaterials ) {
+		material.resolution.set( width, height );
+	}
+
 	// Update tracer resolution
 	if ( lineTracer ) {
 		lineTracer.setResolution( width, height );
@@ -623,3 +1225,19 @@ function animateTracer() {
 	}
 }
 animateTracer();
+
+// Vite HMR cleanup
+if ( import.meta.hot ) {
+	console.log( 'HMR active, registering dispose callback' );
+	import.meta.hot.dispose( () => {
+		console.log( 'HMR dispose running' );
+		three.dispose();
+		if ( gui ) {
+			gui.destroy();
+		}
+		if ( lineTracer ) {
+			lineTracer.stop();
+			lineTracer.dispose();
+		}
+	} );
+}
