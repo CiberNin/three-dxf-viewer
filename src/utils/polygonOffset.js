@@ -115,8 +115,14 @@ export function offsetContours( outer, holes, offsetAmount ) {
 		let holePath = toClipperPath( hole.points );
 		holePath = ensureOrientation( holePath, true );
 
-		// For CW paths, positive offset shrinks, negative expands (opposite of CCW)
-		const holeResult = offsetPath( holePath, scaledOffset );
+		// For CW paths, we need to invert the offset direction to shrink the hole
+		// (expand the void = shrink the material? No.)
+		// Positive offset expands outer (adds material).
+		// Positive offset on hole should shrink hole (add material).
+		// Clipper treats positive delta as "expand polygon".
+		// Expanding a hole polygon makes the void bigger -> removes material.
+		// So we must use NEGATIVE delta to shrink the hole polygon (add material).
+		const holeResult = offsetPath( holePath, -scaledOffset );
 		for ( const offsetHole of holeResult ) {
 			offsetHoles.push( offsetHole );
 		}

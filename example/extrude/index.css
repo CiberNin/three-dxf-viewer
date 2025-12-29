@@ -133,6 +133,12 @@
 	width: 100% !important;
 }
 
-#gui-container .lil-gui .title {
+#gui-container .lil-gui.root > .title {
 	display: none;
 }
+
+/* 
+#gui-container .lil-gui .title {
+	display: none;
+} 
+*/

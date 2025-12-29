@@ -15,7 +15,8 @@ varying vec2 vWorldPos;
 
 uniform float uLogZoom;        // Log10 of world units visible (continuous)
 uniform vec3 uGridColor;       // Grid line color
-uniform float uFadeRadius;     // Radius from origin at which grid starts fading (world units)
+uniform float uFadeRadius;     // Radius from center at which grid starts fading
+uniform vec2 uFadeCenter;      // Center point for the fade circle
 
 // Anti-aliased grid line - returns 0-1 intensity
 // lineWidth: 1.0 = normal, 2.0 = double thickness, etc.
@@ -47,9 +48,9 @@ float gridOpacity(float gridLogScale, float viewLogZoom) {
 }
 
 // Distance-based fade to prevent aliasing at grazing angles
-// Centered on origin (where DXF is placed), not camera
+// Centered on uFadeCenter (the object center), not origin
 float distanceFade(vec2 worldPos) {
-    float dist = length(worldPos);  // Distance from origin
+    float dist = length(worldPos - uFadeCenter);  // Distance from fade center
     // Solid within uFadeRadius, linear fade to 2x that radius
     return 1.0 - clamp((dist - uFadeRadius) / uFadeRadius, 0.0, 1.0);
 }
@@ -106,7 +107,8 @@ export class InfiniteGrid extends Mesh {
 			uniforms: {
 				uLogZoom: { value: 2.0 },
 				uGridColor: { value: options.color || { x: 0.5, y: 0.5, z: 0.5 } },
-				uFadeRadius: { value: 100000.0 }  // Large default, set properly when DXF loads
+				uFadeRadius: { value: 100000.0 },  // Large default, set properly when DXF loads
+				uFadeCenter: { value: { x: 0, y: 0 } }
 			},
 			transparent: true,
 			side: DoubleSide,
@@ -126,7 +128,28 @@ export class InfiniteGrid extends Mesh {
 
 	update( camera ) {
 
-		const frustumWidth = ( camera.right - camera.left ) / camera.zoom;
+		let frustumWidth;
+
+		if ( camera.isPerspectiveCamera ) {
+			// For perspective, frustum width depends on distance.
+			// Calculate visible width at the grid's Z plane.
+			// Distance from camera to grid plane (local Z plane = position.z)
+			// Assuming camera looks mostly towards the grid.
+			// Ideally, use the distance to the target or distance to z=0.
+			
+			// Simple approx: distance to origin (or fade center?)
+			// camera.position.z is vertical distance if looking down?
+			// Boilerplate3D positions camera at (cx, cy, cz) looking at (cx, cy, 0).
+			// So distance is roughly camera.position.z (assuming grid at 0).
+			const dist = Math.abs( camera.position.z - this.position.z );
+			const fovRad = camera.fov * Math.PI / 180;
+			const height = 2 * dist * Math.tan( fovRad / 2 );
+			frustumWidth = height * camera.aspect;
+		} else {
+			// Orthographic
+			frustumWidth = ( camera.right - camera.left ) / camera.zoom;
+		}
+
 		const logZoom = Math.log10( frustumWidth );
 
 		this.material.uniforms.uLogZoom.value = logZoom;
@@ -143,6 +166,13 @@ export class InfiniteGrid extends Mesh {
 
 		this.material.uniforms.uFadeRadius.value = radius;
 
+	}
+
+	/**
+	 * Set the center point for the fade circle
+	 */
+	setFadeCenter( x, y ) {
+		this.material.uniforms.uFadeCenter.value = { x, y };
 	}
 
 	setZPosition( z ) {

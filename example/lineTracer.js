@@ -185,6 +185,8 @@ export class LineTracer {
 		this.distanceSinceLastSpawn = 0; // Track distance traveled
 		this.lastSpawnPos = null; // Last position where we spawned a point
 		this._closingPath = false; // Flag for tracking closed path completion
+		this._justJumped = false;
+		this.zOffset = 0; // Base Z offset for layering
 
 		// Create trail using instanced geometry (line segments as quads)
 		this.createTrailMesh();
@@ -483,7 +485,7 @@ export class LineTracer {
 
 		// Update main dot position with Z offset to avoid z-fighting
 		const positions = this.dot.geometry.attributes.position;
-		positions.setXYZ( 0, pos.x, pos.y, pos.z + TRACE_Z_OFFSET );
+		positions.setXYZ( 0, pos.x, pos.y, pos.z + TRACE_Z_OFFSET + this.zOffset );
 		positions.needsUpdate = true;
 
 		// Update dot size - gl_PointSize is in pixels, traceWidth is in pixels
@@ -495,13 +497,14 @@ export class LineTracer {
 	/**
 	 * Force spawn a trail point at a specific position (used for path vertices)
 	 */
-	spawnTrailPoint( pos ) {
+	spawnTrailPoint( pos, isJump = false ) {
 		if ( !pos || isNaN( pos.x ) ) return;
 
 		this.lastSpawnPos = pos.clone();
 		this.trailPositions.unshift( {
 			pos: pos.clone(),
-			age: 0
+			age: 0,
+			isJump: isJump
 		} );
 
 		// Limit trail positions
@@ -522,12 +525,13 @@ export class LineTracer {
 		// Distance-based spawning (not affected by speed)
 		if ( this.lastSpawnPos === null ) {
 			// First point
-			this.spawnTrailPoint( pos );
+			this.spawnTrailPoint( pos, true ); // Treat first point as jump to avoid artifact
 		} else {
 			const dist = pos.distanceTo( this.lastSpawnPos );
-			if ( dist >= this.segmentLength ) {
+			if ( dist >= this.segmentLength || this._justJumped ) {
 				// Spawn new point
-				this.spawnTrailPoint( pos );
+				this.spawnTrailPoint( pos, this._justJumped );
+				this._justJumped = false;
 			}
 		}
 
@@ -548,34 +552,53 @@ export class LineTracer {
 		for ( let i = 0; i < this.trailLength; i++ ) {
 			if ( i === 0 && this.trailPositions.length > 0 ) {
 				// Live segment from current position to first spawned point
-				const endPos = this.trailPositions[ 0 ];
+				// Hide if the first spawned point was a jump
+				if ( this.trailPositions[ 0 ].isJump ) {
+					alphas.array[ i ] = 0;
+				} else {
+					const endPos = this.trailPositions[ 0 ];
 
-				starts.setXYZ( i, pos.x, pos.y, pos.z + TRACE_Z_OFFSET );
-				ends.setXYZ( i, endPos.pos.x, endPos.pos.y, endPos.pos.z + TRACE_Z_OFFSET );
+					starts.setXYZ( i, pos.x, pos.y, pos.z + TRACE_Z_OFFSET + this.zOffset );
+					ends.setXYZ( i, endPos.pos.x, endPos.pos.y, endPos.pos.z + TRACE_Z_OFFSET + this.zOffset );
 
-				// Head is always full brightness/width
-				const endLife = Math.max( 0, 1 - ( endPos.age / fadeSeconds ) );
-				alphas.array[ i ] = 0.9;
-				widthStarts.array[ i ] = 1;
-				widthEnds.array[ i ] = endLife;
+					// Head is always full brightness/width
+					const endLife = Math.max( 0, 1 - ( endPos.age / fadeSeconds ) );
+					alphas.array[ i ] = 0.9;
+					widthStarts.array[ i ] = 1;
+					widthEnds.array[ i ] = endLife;
+				}
 			} else if ( i > 0 && i < this.trailPositions.length ) {
 				// Regular segments connect spawned positions
 				const startPos = this.trailPositions[ i - 1 ];
 				const endPos = this.trailPositions[ i ];
 
-				starts.setXYZ( i, startPos.pos.x, startPos.pos.y, startPos.pos.z + TRACE_Z_OFFSET );
-				ends.setXYZ( i, endPos.pos.x, endPos.pos.y, endPos.pos.z + TRACE_Z_OFFSET );
+				// If the "start" of the segment (which is index i-1, newer) is a jump,
+				// it means we jumped TO i-1 FROM i.
+				// Wait. Order is [Newest, ..., Oldest].
+				// i-1 is newer than i.
+				// Segment connects i-1 (New) to i (Old).
+				// This represents the path traversed from i to i-1.
+				// If i-1 is a jump point, it means we jumped TO i-1.
+				// So the segment entering i-1 (from i) is the jump.
+				// So if startPos.isJump is true, hide this segment.
 
-				// Life ratio for start and end points (newer = higher ratio)
-				const startLife = Math.max( 0, 1 - ( startPos.age / fadeSeconds ) );
-				const endLife = Math.max( 0, 1 - ( endPos.age / fadeSeconds ) );
+				if ( startPos.isJump ) {
+					alphas.array[ i ] = 0;
+				} else {
+					starts.setXYZ( i, startPos.pos.x, startPos.pos.y, startPos.pos.z + TRACE_Z_OFFSET + this.zOffset );
+					ends.setXYZ( i, endPos.pos.x, endPos.pos.y, endPos.pos.z + TRACE_Z_OFFSET + this.zOffset );
 
-				// Alpha based on older point's age (use end point which is older)
-				alphas.array[ i ] = endLife * 0.9;
+					// Life ratio for start and end points (newer = higher ratio)
+					const startLife = Math.max( 0, 1 - ( startPos.age / fadeSeconds ) );
+					const endLife = Math.max( 0, 1 - ( endPos.age / fadeSeconds ) );
 
-				// Width shrinks same as opacity (1 at head, 0 at tail)
-				widthStarts.array[ i ] = startLife;
-				widthEnds.array[ i ] = endLife;
+					// Alpha based on older point's age (use end point which is older)
+					alphas.array[ i ] = endLife * 0.9;
+
+					// Width shrinks same as opacity (1 at head, 0 at tail)
+					widthStarts.array[ i ] = startLife;
+					widthEnds.array[ i ] = endLife;
+				}
 			} else {
 				// No segment - hide it
 				alphas.array[ i ] = 0;
@@ -598,7 +621,7 @@ export class LineTracer {
 		for ( let i = 0; i <= this.trailLength; i++ ) {
 			if ( i < this.trailPositions.length ) {
 				const trailPos = this.trailPositions[ i ];
-				jointPositions.setXYZ( i, trailPos.pos.x, trailPos.pos.y, trailPos.pos.z + TRACE_Z_OFFSET );
+				jointPositions.setXYZ( i, trailPos.pos.x, trailPos.pos.y, trailPos.pos.z + TRACE_Z_OFFSET + this.zOffset );
 
 				const life = Math.max( 0, 1 - ( trailPos.age / fadeSeconds ) );
 				jointAlphas.array[ i ] = life * 0.9;
@@ -711,6 +734,7 @@ export class LineTracer {
 		this.currentPathIndex++;
 		this.currentPointIndex = 0;
 		this.progress = 0;
+		this._justJumped = true; // Mark discontinuity
 
 		// Check if we've completed all paths
 		if ( this.currentPathIndex >= this.paths.length ) {

@@ -33,6 +33,78 @@ function goldenSectionSearch( objective, a, b, tolerance = 0.001 ) {
 }
 
 /**
+ * Compute minimum horizontal spacing to separate two polygons with a minimum normal distance.
+ * Assumes convex polygons in CCW order.
+ * 
+ * @param {Array<{x, y}>} fixedPoly - Left polygon (fixed at 0,0)
+ * @param {Array<{x, y}>} slidingPoly - Right polygon (sliding at S,0)
+ * @param {number} minSpacing - Required normal distance
+ * @returns {number} Minimum shift S
+ */
+function computeSeparation( fixedPoly, slidingPoly, minSpacing ) {
+	let maxS = -Infinity;
+
+	// 1. Edges of FixedPoly (Right-facing) vs Vertices of SlidingPoly
+	const nFixed = fixedPoly.length;
+	for ( let i = 0; i < nFixed; i++ ) {
+		const p1 = fixedPoly[ i ];
+		const p2 = fixedPoly[ ( i + 1 ) % nFixed ];
+
+		const dx = p2.x - p1.x;
+		const dy = p2.y - p1.y;
+		const len = Math.sqrt( dx * dx + dy * dy );
+		if ( len < 1e-9 ) continue;
+
+		// Normal (CCW: dy, -dx)
+		const nx = dy / len;
+		const ny = -dx / len;
+
+		// Check if normal points roughly Right (nx > 0)
+		if ( nx > 1e-9 ) {
+			for ( const v of slidingPoly ) {
+				// Distance from v' = v + (S,0) to edge line
+				// S * nx >= minSpacing - ((v - p1) . n)
+				const distV = ( v.x - p1.x ) * nx + ( v.y - p1.y ) * ny;
+				const reqS = ( minSpacing - distV ) / nx;
+				if ( isFinite( reqS ) ) {
+					maxS = Math.max( maxS, reqS );
+				}
+			}
+		}
+	}
+
+	// 2. Edges of SlidingPoly (Left-facing) vs Vertices of FixedPoly
+	const nSliding = slidingPoly.length;
+	for ( let i = 0; i < nSliding; i++ ) {
+		const p1 = slidingPoly[ i ];
+		const p2 = slidingPoly[ ( i + 1 ) % nSliding ];
+
+		const dx = p2.x - p1.x;
+		const dy = p2.y - p1.y;
+		const len = Math.sqrt( dx * dx + dy * dy );
+		if ( len < 1e-9 ) continue;
+
+		const nx = dy / len;
+		const ny = -dx / len;
+
+		// Check if normal points roughly Left (nx < 0)
+		if ( nx < -1e-9 ) {
+			for ( const v of fixedPoly ) {
+				// Distance from v to edge line of slidingPoly' (shifted by S)
+				// S * (-nx) >= minSpacing - ((v - p1) . n)
+				const distV = ( v.x - p1.x ) * nx + ( v.y - p1.y ) * ny;
+				const reqS = ( minSpacing - distV ) / ( -nx );
+				if ( isFinite( reqS ) ) {
+					maxS = Math.max( maxS, reqS );
+				}
+			}
+		}
+	}
+
+	return isFinite( maxS ) ? maxS : 0;
+}
+
+/**
  * Compute grid positions for a 3x3 layout.
  *
  * @param {Object} options
@@ -108,14 +180,16 @@ export function computeGridPositions( options ) {
 				// Horizontal: main axis is X (columns spread horizontally)
 				// Rows stack vertically (cross axis Y)
 				// Masonry offsets alternate rows along main axis (X)
-				const masonry = ( row % 2 === 1 ) ? masonryOffset : 0;
+				// Apply offset to even rows (0, 2) so center row (1) is aligned
+				const masonry = ( row % 2 === 0 ) ? masonryOffset : 0;
 				x = colOffset * clampedMainOffset + masonry;
 				y = rowOffset * clampedCrossOffset;
 			} else {
 				// Vertical: main axis is Y (rows spread vertically)
 				// Columns stack horizontally (cross axis X)
 				// Masonry offsets alternate columns along main axis (Y)
-				const masonry = ( col % 2 === 1 ) ? masonryOffset : 0;
+				// Apply offset to even columns (0, 2) so center column (1) is aligned
+				const masonry = ( col % 2 === 0 ) ? masonryOffset : 0;
 				x = colOffset * clampedCrossOffset;
 				y = rowOffset * clampedMainOffset + masonry;
 			}
@@ -309,29 +383,70 @@ function optimizeBox( imposter, minSpacing, direction ) {
  * Optimize hex imposter - golden section search over 60 degree period.
  */
 function optimizeHex( imposter, minSpacing, direction ) {
-	// Hexagons have 60-degree rotational symmetry
-	const objective = ( theta ) => {
-		const bounds = getImposterBounds( imposter, theta );
-		return ( bounds.width + minSpacing ) * ( bounds.height + minSpacing );
-	};
+	// 1. Find rotation for "Pointy Top" orientation (Height > Width).
+	// This ensures vertical side edges for horizontal stacking.
+	// We assume input is a regular hexagon. Iterate edges to find alignment to vertical.
+	
+	let bestRotation = 0;
+	let maxAspectRatio = -Infinity; // We want max H/W (Pointy Top)
+	
+	const n = imposter.points.length;
+	// Test aligning each edge to vertical
+	for ( let i = 0; i < n; i++ ) {
+		const p1 = imposter.points[ i ];
+		const p2 = imposter.points[ ( i + 1 ) % n ];
+		const dx = p2.x - p1.x;
+		const dy = p2.y - p1.y;
+		const angle = Math.atan2( dy, dx );
+		
+		// Target angle for edge is 90 degrees (vertical)
+		const rot = Math.PI / 2 - angle;
+		
+		const bounds = getImposterBounds( imposter, rot );
+		const aspect = bounds.height / bounds.width;
+		
+		if ( aspect > maxAspectRatio ) {
+			maxAspectRatio = aspect;
+			bestRotation = rot;
+		}
+	}
 
-	const bestRotationRad = goldenSectionSearch( objective, 0, Math.PI / 3 );
-	const bounds = getImposterBounds( imposter, bestRotationRad );
+	const bounds = getImposterBounds( imposter, bestRotation );
 
-	let mainDim, crossDim;
+	let mainOffset, crossOffset, masonryOffset;
+
 	if ( direction === 'horizontal' ) {
-		mainDim = bounds.width;
-		crossDim = bounds.height;
+		// Honeycomb: Pointy Top hexes.
+		// Rows stack horizontally.
+		// Row 0: [Hex] [Hex] ... (Horizontal spacing = Width)
+		// Row 1: Shifted by Width/2.
+		// Vertical spacing = 0.75 * Height (nesting).
+		
+		mainOffset = bounds.width + minSpacing;
+		crossOffset = bounds.height * 0.75 + minSpacing;
+		masonryOffset = mainOffset / 2;
 	} else {
-		mainDim = bounds.height;
-		crossDim = bounds.width;
+		// Vertical direction: Flat Top hexes?
+		// User requested "flats are vertical", which implies Pointy Top.
+		// If layout is vertical, we stack cols?
+		// Let's stick to Pointy Top orientation as requested ("flats are vertical").
+		// If Pointy Top:
+		// Cols stack vertically.
+		// Col 0: Top, Bottom... (Vertical spacing = Height)
+		// Col 1: Shifted vertically by Height/2?
+		// Horizontal spacing = 0.75 * Width?
+		// This creates vertical honeycomb.
+		
+		mainOffset = bounds.height + minSpacing; // Spacing along Y (Main)
+		crossOffset = bounds.width * 0.75 + minSpacing; // Spacing along X (Cross)
+		masonryOffset = mainOffset / 2;
 	}
 
 	return {
-		rotation: bestRotationRad * 180 / Math.PI,
-		mainOffset: mainDim + minSpacing,
-		crossOffset: crossDim + minSpacing,
-		masonryOffset: 0,
+		rotation: bestRotation * 180 / Math.PI,
+		mainOffset: mainOffset,
+		crossOffset: crossOffset,
+		masonryOffset: masonryOffset,
 		flipAdjacent: false
 	};
 }
@@ -488,9 +603,24 @@ function optimizeTrapezoid( imposter, minSpacing, direction ) {
 		};
 	}
 
+	// Use generic separation solver for optimal nesting of flipped trapezoids
+	// Fixed: Normal orientation centered at 0
+	// Sliding: Rotated 180 centered at 0 (before shift)
+	const center = imposter.center || { x: 0, y: 0 };
+	const fixedPoints = pts.map( p => ( { x: p.x - center.x, y: p.y - center.y } ) );
+	const slidingPoints = fixedPoints.map( p => ( { x: -p.x, y: -p.y } ) ); // Rotate 180
+
+	// Calculate optimal horizontal spacing
+	let optimalSpacing = computeSeparation( fixedPoints, slidingPoints, minSpacing );
+
+	// Ensure valid spacing (fallback to bounding box width if calculation fails)
+	if ( !isFinite( optimalSpacing ) || optimalSpacing < minSpacing ) {
+		optimalSpacing = bounds.width + minSpacing;
+	}
+
 	return {
 		rotation: 0,
-		mainOffset: optimizedMainDim + minSpacing,
+		mainOffset: optimalSpacing,
 		crossOffset: crossDim + minSpacing,
 		masonryOffset: 0,
 		flipAdjacent: true

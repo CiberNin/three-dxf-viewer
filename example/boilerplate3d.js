@@ -1,4 +1,4 @@
-import { AmbientLight, Box3, Color, DirectionalLight, LinearToneMapping, MOUSE, OrthographicCamera, Scene, SRGBColorSpace, Vector3, WebGLRenderer } from 'three';
+import { AmbientLight, Box3, Color, DirectionalLight, LinearToneMapping, MOUSE, OrthographicCamera, PerspectiveCamera, Scene, SRGBColorSpace, Vector3, WebGLRenderer } from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { ViewCube } from './viewCube.js';
 import { InfiniteGrid } from '../src/utils/infiniteGrid.js';
@@ -123,8 +123,10 @@ export class Boilerplate3D {
 		// For 3D mode, use much larger near/far planes to avoid clipping
 		const near = this.enable3DMode ? -100000 : -size / 2;
 		const far = this.enable3DMode ? 100000 : size;
-		this.camera = new OrthographicCamera( -size * aspect, size * aspect, size, -size, near, far );	
-		
+		this.orthoCamera = new OrthographicCamera( -size * aspect, size * aspect, size, -size, near, far );
+		this.perspectiveCamera = new PerspectiveCamera( 45, aspect, 0.1, 100000 );
+		this.camera = this.orthoCamera;
+
 		//controls
 		this.controls = new OrbitControls( this.camera, this.renderer.domElement );
 		this.controls.zoomSpeed = 2;
@@ -158,10 +160,12 @@ export class Boilerplate3D {
 			const height = window.innerHeight;
 			const aspect = width / height;
 			// Preserve vertical frustum size, adjust horizontal for new aspect
-			const verticalSize = ( this.camera.top - this.camera.bottom ) / 2;
-			this.camera.left = -verticalSize * aspect;
-			this.camera.right = verticalSize * aspect;
-			this.camera.updateProjectionMatrix();
+			const verticalSize = ( this.orthoCamera.top - this.orthoCamera.bottom ) / 2;
+			this.orthoCamera.left = -verticalSize * aspect;
+			this.orthoCamera.right = verticalSize * aspect;
+			this.orthoCamera.updateProjectionMatrix();
+			this.perspectiveCamera.aspect = aspect;
+			this.perspectiveCamera.updateProjectionMatrix();
 			this.renderer.setSize( width, height );
 		};
 		window.addEventListener( 'resize', this._resizeHandler );
@@ -175,6 +179,9 @@ export class Boilerplate3D {
 	centerCamera() {
 		// Disable constraints during camera setup
 		this._homeInitialized = false;
+
+		// Ensure world matrices are up to date for correct bounding box calculation
+		this.scene.updateMatrixWorld( true );
 
 		// Calculate bounding box excluding invisible objects and objects with invalid geometry
 		let box = new Box3();
@@ -206,7 +213,9 @@ export class Boilerplate3D {
 
 		let bigAxis = box.max.x - box.min.x > box.max.y - box.min.y ? 'x' : 'y';
 		let size = bigAxis === 'x' ? box.max.x - box.min.x : box.max.y - box.min.y;
-		let sizeFrustum = bigAxis === 'x' ? this.camera.right - this.camera.left : this.camera.top - this.camera.bottom;
+		
+		// Use ortho camera for initial sizing calc
+		let sizeFrustum = bigAxis === 'x' ? this.orthoCamera.right - this.orthoCamera.left : this.orthoCamera.top - this.orthoCamera.bottom;
 
 		console.log( 'centerCamera - size:', size, 'sizeFrustum:', sizeFrustum );
 
@@ -214,15 +223,15 @@ export class Boilerplate3D {
 		if( size > 0 && size < sizeFrustum ) {
 			// Calculate zoom but cap it to avoid extreme values
 			const calculatedZoom = lateralMargin * ( sizeFrustum / size );
-			this.camera.zoom = Math.min( calculatedZoom, 500 ); // Cap at reasonable max
-			this.camera.updateProjectionMatrix();
+			this.orthoCamera.zoom = Math.min( calculatedZoom, 500 ); // Cap at reasonable max
+			this.orthoCamera.updateProjectionMatrix();
 		}
-		else this.camera.zoom = 1;
+		else this.orthoCamera.zoom = 1;
 
 		const center = new Vector3();
 		box.getCenter( center );
 
-		console.log( 'centerCamera - center:', center, 'zoom:', this.camera.zoom );
+		console.log( 'centerCamera - center:', center, 'zoom:', this.orthoCamera.zoom );
 
 		if ( this.enable3DMode ) {
 			// Position camera looking straight down Z-axis for 3D mode
@@ -232,30 +241,42 @@ export class Boilerplate3D {
 
 			// Position camera along positive Z, looking at center
 			const camZ = center.z + maxDim * 2;
-			this.camera.position.set( center.x, center.y, camZ );
+			const pos = new Vector3( center.x, center.y, camZ );
+			
+			this.orthoCamera.position.copy( pos );
+			this.perspectiveCamera.position.copy( pos );
 			this.controls.target.set( center.x, center.y, center.z );
 
 			// For orthographic, adjust the frustum to fit the object
 			// Account for panel width in aspect ratio
 			const aspect = ( window.innerWidth - this.panelWidth ) / window.innerHeight;
 			const frustumSize = maxDim * 1.5; // Add some padding
-			this.camera.left = -frustumSize * aspect;
-			this.camera.right = frustumSize * aspect;
-			this.camera.top = frustumSize;
-			this.camera.bottom = -frustumSize;
-			this.camera.zoom = 1;
+			this.orthoCamera.left = -frustumSize * aspect;
+			this.orthoCamera.right = frustumSize * aspect;
+			this.orthoCamera.top = frustumSize;
+			this.orthoCamera.bottom = -frustumSize;
+			this.orthoCamera.zoom = 1;
+			
+			// Match perspective camera distance to ortho view size
+			// visible_height = 2 * dist * tan(fov/2)
+			// dist = visible_height / (2 * tan(fov/2))
+			// visible_height is 2 * frustumSize
+			const fovRad = this.perspectiveCamera.fov * Math.PI / 180;
+			const dist = ( frustumSize * 2 ) / ( 2 * Math.tan( fovRad / 2 ) );
+			this.perspectiveCamera.position.set( center.x, center.y, center.z + dist );
 
 			console.log( 'centerCamera 3D - window:', window.innerWidth, 'x', window.innerHeight );
 			console.log( 'centerCamera 3D - canvas:', this.renderer.domElement.width, 'x', this.renderer.domElement.height );
 			console.log( 'centerCamera 3D - dpr:', this.renderer.getPixelRatio() );
 			console.log( 'centerCamera 3D - camera pos:', this.camera.position, 'target:', this.controls.target, 'frustumSize:', frustumSize );
 		} else {
-			this.camera.position.set( center.x, center.y, 1000 / 10 );
-			this.controls.target.set( this.camera.position.x, this.camera.position.y, 0 );
+			this.orthoCamera.position.set( center.x, center.y, 1000 / 10 );
+			this.controls.target.set( this.orthoCamera.position.x, this.orthoCamera.position.y, 0 );
 		}
 
 		this.controls.update();
-		this.camera.updateProjectionMatrix();
+		this.orthoCamera.updateProjectionMatrix();
+		this.perspectiveCamera.updateProjectionMatrix();
 
 		// Keep grid at z=0 (coplanar with DXF front face) and set fade radius
 		if ( this.grid && !box.isEmpty() ) {
@@ -266,14 +287,15 @@ export class Boilerplate3D {
 			box.getSize( boxSize );
 			const fadeRadius = Math.max( boxSize.x, boxSize.y ) * 1.5;
 			this.grid.setFadeRadius( fadeRadius );
+			this.grid.setFadeCenter( center.x, center.y );
 		}
 
 		// Store home view state for lock view mode
-		this.homeZoom = this.camera.zoom;
+		this.homeZoom = this.orthoCamera.zoom;
 		this.homeTarget.copy( this.controls.target );
 		this.homeCameraPos.copy( this.camera.position );
 		// Store frustum size for 3D mode (this is what determines "fit" in ortho 3D)
-		this.homeFrustumSize = this.camera.top;
+		this.homeFrustumSize = this.orthoCamera.top;
 		this._lastZoom = this.camera.zoom;
 		this._homeInitialized = true;
 
@@ -281,8 +303,32 @@ export class Boilerplate3D {
 		this.modelBounds = box.clone();
 
 		// Debug: verify final camera state
-		console.log( 'centerCamera COMPLETE - frustum L/R/T/B:', this.camera.left, this.camera.right, this.camera.top, this.camera.bottom );
+		console.log( 'centerCamera COMPLETE - frustum L/R/T/B:', this.orthoCamera.left, this.orthoCamera.right, this.orthoCamera.top, this.orthoCamera.bottom );
 		console.log( 'centerCamera COMPLETE - zoom:', this.camera.zoom, 'homeZoom:', this.homeZoom );
+	}
+
+	setProjection( type ) {
+		if ( type === 'ortho' ) {
+			this.camera = this.orthoCamera;
+			// Sync position/target if needed, or rely on them being close?
+			// Perspective move changes position. Ortho zoom changes frustum.
+			// Just switching might jump.
+			// Let's copy target. Position is tricky.
+			// Simplest: Just swap. User can reset view.
+		} else if ( type === 'perspective' ) {
+			this.camera = this.perspectiveCamera;
+		}
+		
+		this.controls.object = this.camera;
+		this.controls.update();
+		
+		// Update viewcube camera
+		if ( this.viewCube ) {
+			this.viewCube.camera = this.camera;
+		}
+		
+		// Update global for debugging
+		window.camera = this.camera;
 	}
 
 	clear() {

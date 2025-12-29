@@ -5,7 +5,7 @@ import { LineTracer } from '../lineTracer.js';
 import { Line2 } from 'three/examples/jsm/lines/Line2.js';
 import { LineGeometry } from 'three/examples/jsm/lines/LineGeometry.js';
 import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js';
-import { Group } from 'three';
+import { Group, Matrix4 } from 'three';
 import GUI from 'lil-gui';
 
 import { offsetContoursFlat } from '../../src/utils/polygonOffset.js';
@@ -58,7 +58,7 @@ const params = {
 	offsetAmount: 0.1,
 	showOffset: true,
 	// Grid layout params
-	showGrid: false,
+	showGrid: true,
 	gridDirection: 'horizontal',
 	gridMainOffset: 50,
 	gridCrossOffset: 50,
@@ -66,9 +66,12 @@ const params = {
 	gridRotation: 0,
 	gridFlipAdjacent: false,
 	gridMinSpacing: 5,
-	gridImposterType: 'box',
+	gridImposterType: 'trapezoid',
 	showImposters: true,
-	exportImposters: true
+	exportImposters: true,
+	showReliefCuts: true,
+	cameraMode: 'ortho',
+	layerSpacing: 2.0 // Spacing between exploded layers in mm
 };
 
 // Store Line2 materials for updating line width
@@ -83,12 +86,19 @@ let gridGroup = null;
 let gridMaterials = [];
 let imposterGroup = null;
 let imposterMaterials = [];
+let reliefGroup = null;
+let reliefMaterials = [];
 let currentImposter = null;
 let gridMainOffsetController = null;
 let gridCrossOffsetController = null;
 let gridMasonryOffsetController = null;
 let gridRotationController = null;
 let gridFlipAdjacentController = null;
+
+// Group for the main model (DXF + Extrusion) to allow rotation around custom center
+const modelGroup = new Group();
+modelGroup.name = 'model-group';
+modelGroup.matrixAutoUpdate = false; // We will manually update the matrix for rotation around pivot
 
 // LocalStorage keys for persistence
 const STORAGE_KEY_DXF = 'dxf-extrude-last-file';
@@ -293,7 +303,7 @@ function toggleLockView( enabled ) {
 function rebuildOffsetVisualization() {
 	// Remove old offset group
 	if ( offsetGroup ) {
-		three.scene.remove( offsetGroup );
+		modelGroup.remove( offsetGroup );
 		offsetGroup.traverse( ( child ) => {
 			if ( child.geometry ) child.geometry.dispose();
 			if ( child.material ) child.material.dispose();
@@ -362,7 +372,8 @@ function rebuildOffsetVisualization() {
 		offsetGroup.add( line2 );
 	}
 
-	three.scene.add( offsetGroup );
+	modelGroup.add( offsetGroup );
+	updateLayerSpacing();
 }
 
 // Toggle offset display
@@ -490,6 +501,17 @@ function rebuildGridVisualization() {
 		imposterMaterials = [];
 	}
 
+	// Remove old relief group
+	if ( reliefGroup ) {
+		modelGroup.remove( reliefGroup );
+		reliefGroup.traverse( ( child ) => {
+			if ( child.geometry ) child.geometry.dispose();
+			if ( child.material ) child.material.dispose();
+		} );
+		reliefGroup = null;
+		reliefMaterials = [];
+	}
+
 	if ( !params.showGrid || !lastValidation ) {
 		return;
 	}
@@ -514,6 +536,26 @@ function rebuildGridVisualization() {
 		cols: 3
 	} );
 
+	// Apply rotation to main model group
+	// The grid logic assumes the center part rotates in place.
+	// We rotate the modelGroup around the part center (scaled to world units).
+	if ( currentImposter && modelGroup ) {
+		const center = getPartCenter();
+		const worldCenterX = center.x * unitScale;
+		const worldCenterY = center.y * unitScale;
+		const rotationRad = params.gridRotation * Math.PI / 180;
+
+		const m = new Matrix4();
+		// T(C) * R * T(-C)
+		m.makeTranslation( worldCenterX, worldCenterY, 0 );
+		m.multiply( new Matrix4().makeRotationZ( rotationRad ) );
+		m.multiply( new Matrix4().makeTranslation( -worldCenterX, -worldCenterY, 0 ) );
+
+		modelGroup.matrix.copy( m );
+		modelGroup.updateMatrixWorld( true );
+	}
+
+	updateLayerSpacing();
 
 	// Update GUI to show clamped values
 	if ( gridMainOffsetController ) {
@@ -633,6 +675,89 @@ function rebuildGridVisualization() {
 
 		three.scene.add( imposterGroup );
 	}
+
+	// Generate and display relief cuts (Delaunay triangulation of centers)
+	if ( params.showReliefCuts && gridResult.positions.length > 0 ) {
+		reliefGroup = new Group();
+		reliefGroup.name = 'relief-visualization';
+
+		// Map positions by row/col
+		const gridMap = {};
+		let maxRow = 0, maxCol = 0;
+		for ( const pos of gridResult.positions ) {
+			if ( !gridMap[ pos.row ] ) gridMap[ pos.row ] = {};
+			gridMap[ pos.row ][ pos.col ] = pos;
+			maxRow = Math.max( maxRow, pos.row );
+			maxCol = Math.max( maxCol, pos.col );
+		}
+
+		const lines = [];
+		const distSq = ( a, b ) => ( a.x - b.x ) ** 2 + ( a.y - b.y ) ** 2;
+
+		for ( let r = 0; r <= maxRow; r++ ) {
+			for ( let c = 0; c <= maxCol; c++ ) {
+				const p1 = gridMap[ r ]?.[ c ];
+				if ( !p1 ) continue;
+
+				// Connect to Right (r, c+1)
+				const pRight = gridMap[ r ]?.[ c + 1 ];
+				if ( pRight ) lines.push( [ p1, pRight ] );
+
+				// Connect to Bottom (r+1, c)
+				const pBottom = gridMap[ r + 1 ]?.[ c ];
+				if ( pBottom ) lines.push( [ p1, pBottom ] );
+
+				// Connect Diagonals - split quad with shortest edge
+				const pBottomRight = gridMap[ r + 1 ]?.[ c + 1 ];
+				if ( pRight && pBottom && pBottomRight ) {
+					const d1 = distSq( p1, pBottomRight );
+					const d2 = distSq( pRight, pBottom );
+					if ( d1 < d2 ) lines.push( [ p1, pBottomRight ] );
+					else lines.push( [ pRight, pBottom ] );
+				}
+			}
+		}
+
+		if ( lines.length > 0 ) {
+			const posArray = [];
+			for ( const line of lines ) {
+				const A = line[ 0 ];
+				const B = line[ 1 ];
+				// Relief lines connect imposter centers.
+				// Imposter center in world space = grid position + part center offset.
+				posArray.push(
+					( A.x + partCenter.x ) * unitScale,
+					( A.y + partCenter.y ) * unitScale,
+					0.01
+				);
+				posArray.push(
+					( B.x + partCenter.x ) * unitScale,
+					( B.y + partCenter.y ) * unitScale,
+					0.01
+				);
+			}
+
+			const lineGeometry = new LineGeometry();
+			lineGeometry.setPositions( posArray );
+
+			const lineMaterial = new LineMaterial( {
+				color: 0xffa500, // Orange
+				linewidth: params.lineWidth * 0.5,
+				depthTest: true,
+				transparent: true,
+				opacity: 0.8
+			} );
+			lineMaterial.resolution.set( window.innerWidth - PANEL_WIDTH, window.innerHeight );
+			reliefMaterials.push( lineMaterial );
+
+			const line2 = new Line2( lineGeometry, lineMaterial );
+			line2.computeLineDistances();
+			line2.renderOrder = 2;
+
+			reliefGroup.add( line2 );
+			modelGroup.add( reliefGroup );
+		}
+	}
 }
 
 // Export grid to DXF
@@ -749,7 +874,7 @@ function rebuildExtrusion( skipCenterCamera = false ) {
 
 	// Remove old extruded mesh if exists
 	if ( currentExtrudedMesh ) {
-		three.scene.remove( currentExtrudedMesh );
+		modelGroup.remove( currentExtrudedMesh );
 		currentExtrudedMesh.geometry.dispose();
 		currentExtrudedMesh.material.dispose();
 		currentExtrudedMesh = null;
@@ -805,7 +930,8 @@ function rebuildExtrusion( skipCenterCamera = false ) {
 		// Compute bounding box for the geometry
 		currentExtrudedMesh.geometry.computeBoundingBox();
 
-		three.scene.add( currentExtrudedMesh );
+		modelGroup.add( currentExtrudedMesh );
+		updateLayerSpacing();
 
 		// Position DXF lines at z=0 (coplanar with extrusion front face)
 		// Polygon offset on the mesh handles z-fighting
@@ -840,55 +966,131 @@ function addUnitAdornment( controller, unit ) {
 	}
 }
 
+// Update layer positions for exploded view
+function updateLayerSpacing() {
+	if ( !modelGroup ) return;
+	const spacing = params.layerSpacing;
+	const unitScale = viewer.getUnitScale();
+
+	// Scale DXF group to match extrusion (fixes scale mismatch)
+	if ( currentDXFGroup ) {
+		currentDXFGroup.scale.set( unitScale, unitScale, unitScale );
+	}
+
+	let layerZ = 0;
+
+	// 1. Extrusion (Base)
+	if ( currentExtrudedMesh ) {
+		// Front face at layerZ
+		const thickness = ( params.thickness / unitScale ) * unitScale; // mm
+		currentExtrudedMesh.position.z = layerZ - thickness;
+		layerZ += spacing;
+	}
+
+	// 2. DXF Layers
+	if ( currentDXFGroup ) {
+		currentDXFGroup.position.z = 0; // Group at 0
+		for ( const layer of currentDXFGroup.children ) {
+			// Layers are children of Group. 
+			// We move them locally. Local Z is scaled by Group Scale (unitScale).
+			// We want World Z offset = layerZ.
+			// So Local Z = layerZ / unitScale.
+			layer.position.z = layerZ / unitScale;
+			layerZ += spacing;
+		}
+	}
+
+	// 3. Offset
+	if ( offsetGroup ) {
+		offsetGroup.position.z = layerZ;
+		layerZ += spacing;
+	}
+
+	// 4. Imposters
+	if ( imposterGroup ) {
+		imposterGroup.position.z = layerZ;
+		layerZ += spacing;
+	}
+
+	// 5. Relief
+	if ( reliefGroup ) {
+		reliefGroup.position.z = layerZ;
+		layerZ += spacing;
+	}
+
+	// 6. Trace
+	if ( lineTracer ) {
+		lineTracer.zOffset = layerZ;
+	}
+}
+
 // Create persistent GUI (always visible in left panel)
 function createGUI() {
 	const container = document.getElementById( 'gui-container' );
 	gui = new GUI( { container: container, autoPlace: false, width: 256 } );
 
-	const thicknessController = gui.add( params, 'thickness', 0.1, 200, 0.1 )
+	// Extrusion Folder
+	const extrusionFolder = gui.addFolder( 'Extrusion' );
+	extrusionFolder.close();
+	const thicknessController = extrusionFolder.add( params, 'thickness', 0.1, 200, 0.1 )
 		.name( 'Thickness' )
 		.onChange( () => rebuildExtrusion( true ) );
 	addUnitAdornment( thicknessController, 'mm' );
 
-	const smoothAngleController = gui.add( params, 'smoothAngle', 0, 90, 1 )
+	const smoothAngleController = extrusionFolder.add( params, 'smoothAngle', 0, 90, 1 )
 		.name( 'Smooth Angle' )
 		.onChange( () => rebuildExtrusion( true ) );
 	addUnitAdornment( smoothAngleController, '°' );
 
-	const lineWidthController = gui.add( params, 'lineWidth', 1, 10, 0.5 )
-		.name( 'Line Width' )
-		.onChange( updateLineWidth );
-	addUnitAdornment( lineWidthController, 'px' );
-
-	gui.add( params, 'traceAnimation' )
+	// Trace Folder
+	const traceFolder = gui.addFolder( 'Trace' );
+	traceFolder.close();
+	traceFolder.add( params, 'traceAnimation' )
 		.name( 'Trace Animation' )
 		.onChange( toggleTraceAnimation );
 
-	gui.add( params, 'traceSpeed', 0.1, 1000, 0.1 )
+	traceFolder.add( params, 'traceSpeed', 0.1, 1000, 0.1 )
 		.name( 'Trace Speed' )
 		.onChange( updateTraceSpeed );
 
-	const segmentLengthController = gui.add( params, 'traceSegmentLength', 0.5, 20, 0.5 )
+	const segmentLengthController = traceFolder.add( params, 'traceSegmentLength', 0.5, 20, 0.5 )
 		.name( 'Segment Length' )
 		.onChange( updateTraceSegmentLength );
 	addUnitAdornment( segmentLengthController, 'mm' );
 
-	const fadeTimeController = gui.add( params, 'traceFadeMs', 100, 10000, 100 )
+	const fadeTimeController = traceFolder.add( params, 'traceFadeMs', 100, 10000, 100 )
 		.name( 'Fade Time' )
 		.onChange( updateTraceFadeMs );
 	addUnitAdornment( fadeTimeController, 'ms' );
 
-	const traceWidthController = gui.add( params, 'traceWidth', 1, 30, 1 )
+	const traceWidthController = traceFolder.add( params, 'traceWidth', 1, 30, 1 )
 		.name( 'Trace Width' )
 		.onChange( updateTraceWidth );
 	addUnitAdornment( traceWidthController, 'px' );
 
-	gui.add( params, 'lockView' )
+	// View Folder
+	const viewFolder = gui.addFolder( 'View' );
+	viewFolder.close();
+	const lineWidthController = viewFolder.add( params, 'lineWidth', 1, 10, 0.5 )
+		.name( 'Line Width' )
+		.onChange( updateLineWidth );
+	addUnitAdornment( lineWidthController, 'px' );
+
+	viewFolder.add( params, 'lockView' )
 		.name( 'Lock View' )
 		.onChange( toggleLockView );
 
+	viewFolder.add( params, 'cameraMode', [ 'ortho', 'perspective' ] )
+		.name( 'Camera Mode' )
+		.onChange( value => three.setProjection( value ) );
+
+	viewFolder.add( params, 'layerSpacing', 0, 100, 0.1 )
+		.name( 'Layer Spacing' )
+		.onChange( updateLayerSpacing );
+
 	// Offset/Kerf compensation controls
 	const offsetFolder = gui.addFolder( 'Kerf Offset' );
+	offsetFolder.close();
 
 	const offsetAmountController = offsetFolder.add( params, 'offsetAmount', -50, 50, 0.01 )
 		.name( 'Offset Amount' )
@@ -904,6 +1106,12 @@ function createGUI() {
 
 	// Grid Layout controls
 	const gridFolder = gui.addFolder( 'Grid Layout' );
+	// Keep Grid Layout open as it's the main interaction? Or close it too?
+	// User said "all open default... confusing". I'll close it too or leave it as the only open one?
+	// "Grid Layout" is the main feature right now.
+	// I'll close it to be consistent, or leave it open?
+	// If all are closed, user sees a nice list of categories.
+	gridFolder.close();
 
 	gridFolder.add( params, 'showGrid' )
 		.name( 'Show Grid' )
@@ -953,6 +1161,10 @@ function createGUI() {
 	gridFolder.add( params, 'exportImposters' )
 		.name( 'Export Imposters' );
 
+	gridFolder.add( params, 'showReliefCuts' )
+		.name( 'Show Relief Cuts' )
+		.onChange( rebuildGridVisualization );
+
 	gridFolder.add( { export: exportGridDxf }, 'export' )
 		.name( 'Export Grid DXF' );
 
@@ -986,6 +1198,21 @@ async function loadFile( file, saveToStorage = true ) {
 
 	// Clear scene
 	three.clear();
+	// Clear model group and re-add to scene
+	while ( modelGroup.children.length > 0 ) {
+		const child = modelGroup.children[ 0 ];
+		modelGroup.remove( child );
+		if ( child.geometry ) child.geometry.dispose();
+		if ( child.material ) child.material.dispose();
+	}
+	three.scene.add( modelGroup );
+	// Reset model group matrix
+	modelGroup.matrix.identity();
+	modelGroup.position.set( 0, 0, 0 );
+	modelGroup.rotation.set( 0, 0, 0 );
+	modelGroup.scale.set( 1, 1, 1 );
+	modelGroup.updateMatrix();
+
 	currentDXFGroup = null;
 	currentExtrudedMesh = null;
 	lastValidation = null;
@@ -1042,6 +1269,21 @@ async function loadFromText( text, fileName ) {
 
 	// Clear scene
 	three.clear();
+	// Clear model group and re-add to scene
+	while ( modelGroup.children.length > 0 ) {
+		const child = modelGroup.children[ 0 ];
+		modelGroup.remove( child );
+		if ( child.geometry ) child.geometry.dispose();
+		if ( child.material ) child.material.dispose();
+	}
+	three.scene.add( modelGroup );
+	// Reset model group matrix
+	modelGroup.matrix.identity();
+	modelGroup.position.set( 0, 0, 0 );
+	modelGroup.rotation.set( 0, 0, 0 );
+	modelGroup.scale.set( 1, 1, 1 );
+	modelGroup.updateMatrix();
+
 	currentDXFGroup = null;
 	currentExtrudedMesh = null;
 	lastValidation = null;
@@ -1089,7 +1331,7 @@ async function finishLoading( dxf ) {
 	if ( !validation.isValid ) {
 		showError( validation.error );
 		// Still show the DXF even if not extrudable
-		three.scene.add( dxf );
+		modelGroup.add( dxf );
 		three.centerCamera();
 		hideLoading();
 		return;
@@ -1105,10 +1347,10 @@ async function finishLoading( dxf ) {
 	convertToLine2( dxf );
 
 	// Add DXF to scene (will render on top of extrusion)
-	three.scene.add( dxf );
+	modelGroup.add( dxf );
 
-	// Create line tracer
-	lineTracer = new LineTracer( three.scene );
+	// Create line tracer attached to model group so it rotates with the part
+	lineTracer = new LineTracer( modelGroup );
 	lineTracer.speed = params.traceSpeed;
 	lineTracer.segmentLength = params.traceSegmentLength;
 	lineTracer.trailFadeMs = params.traceFadeMs;
@@ -1147,6 +1389,9 @@ async function init() {
 
 	// Create GUI
 	createGUI();
+
+	// Add model group to scene
+	three.scene.add( modelGroup );
 
 	// Setup file input handler
 	const fileInput = document.getElementById( 'file-input' );
@@ -1208,6 +1453,11 @@ window.addEventListener( 'resize', () => {
 
 	// Update imposter material resolutions
 	for ( const material of imposterMaterials ) {
+		material.resolution.set( width, height );
+	}
+
+	// Update relief material resolutions
+	for ( const material of reliefMaterials ) {
 		material.resolution.set( width, height );
 	}
 
