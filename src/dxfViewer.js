@@ -18,6 +18,8 @@ import { LayerHelper } from './entities/baseEntity/layerHelper.js';
 import { ColorHelper } from './entities/baseEntity/colorHelper.js';
 import { EventEmitter } from './tools/eventEmitter.js';
 
+import { GeometryModel, DxfModelAdapter, ModelRenderer, ModelExporter } from './core/index.js';
+
 /**
  * @class DXFViewer
  * @classdesc Main class to create the dxf viewer object. 
@@ -35,6 +37,9 @@ export class DXFViewer extends EventEmitter{
 
 		this.colorHelper = new ColorHelper();
 		this.LayerHelper = new LayerHelper();
+
+		/** @type {GeometryModel|null} Single source of truth for geometry */
+		this.model = null;
 	}    
 
 	/**
@@ -84,6 +89,10 @@ export class DXFViewer extends EventEmitter{
 		//export global unit
 		this.unit = this.lastDXF.header ? this.lastDXF.header.insUnits : 0;
 		this.unitName = UNITS[ this.unit ] ? UNITS[ this.unit ] : 'no unit';
+
+		// Build geometry model (single source of truth)
+		await this.trigger( 'progress', 'Building model ...' );
+		this.model = DxfModelAdapter.toModel( data, { layerColors: this.layers } );
 
 		return this._drawDXF( data );
 	}
@@ -137,6 +146,11 @@ export class DXFViewer extends EventEmitter{
 
 		//export global unit
 		this.unit = this.lastDXF.header ? this.lastDXF.header.insUnits : 0;
+		this.unitName = UNITS[ this.unit ] ? UNITS[ this.unit ] : 'no unit';
+
+		// Build geometry model (single source of truth)
+		await this.trigger( 'progress', 'Building model ...' );
+		this.model = DxfModelAdapter.toModel( this.lastDXF, { layerColors: this.layers } );
 
 		//return draw
 		const draw = await this._drawDXF( this.lastDXF );
@@ -338,5 +352,111 @@ export class DXFViewer extends EventEmitter{
 	}
 	set DefaultTextScale( value ) {
 		TextEntity.TextScale = value;
+	}
+
+	// =====================================================
+	// Model-based methods (single source of truth)
+	// =====================================================
+
+	/**
+	 * Get all layer names from the model
+	 * @returns {string[]}
+	 */
+	getModelLayerNames() {
+		return this.model ? this.model.getLayerNames() : [];
+	}
+
+	/**
+	 * Get shapes from the model for specified layers
+	 * @param {string[]} [layerNames] - Layers to get (all if not specified)
+	 * @returns {Array} Shapes in model format
+	 */
+	getModelShapes( layerNames ) {
+		return this.model ? this.model.getShapes( layerNames ) : [];
+	}
+
+	/**
+	 * Render the model directly to Three.js (bypassing legacy entity system)
+	 * @param {Object} [options]
+	 * @returns {THREE.Group}
+	 */
+	renderModel( options = {} ) {
+		if ( !this.model ) return new Group();
+		return ModelRenderer.render( this.model, options );
+	}
+
+	/**
+	 * Export selected layers to DXF
+	 * @param {string[]} [layerNames] - Layers to export (all if not specified)
+	 * @param {Object} [options]
+	 * @returns {string} DXF content
+	 */
+	exportLayersToDxf( layerNames, options = {} ) {
+		if ( !this.model ) return '';
+		return ModelExporter.toDxf( this.model, { layers: layerNames, ...options } );
+	}
+
+	/**
+	 * Export selected layers and trigger download
+	 * @param {string[]} [layerNames] - Layers to export (all if not specified)
+	 * @param {string} [filename='export.dxf']
+	 * @param {Object} [options]
+	 */
+	downloadLayersDxf( layerNames, filename = 'export.dxf', options = {} ) {
+		if ( !this.model ) return;
+		ModelExporter.downloadDxf( this.model, filename, { layers: layerNames, ...options } );
+	}
+
+	/**
+	 * Export selected layers to SVG
+	 * @param {string[]} [layerNames] - Layers to export (all if not specified)
+	 * @param {Object} [options]
+	 * @returns {string} SVG content
+	 */
+	exportLayersToSvg( layerNames, options = {} ) {
+		if ( !this.model ) return '';
+		return ModelExporter.toSvg( this.model, { layers: layerNames, ...options } );
+	}
+
+	/**
+	 * Export selected layers to SVG and trigger download
+	 * @param {string[]} [layerNames]
+	 * @param {string} [filename='export.svg']
+	 * @param {Object} [options]
+	 */
+	downloadLayersSvg( layerNames, filename = 'export.svg', options = {} ) {
+		if ( !this.model ) return;
+		ModelExporter.downloadSvg( this.model, filename, { layers: layerNames, ...options } );
+	}
+
+	/**
+	 * Set layer visibility in the model
+	 * @param {string} layerName
+	 * @param {boolean} visible
+	 */
+	setModelLayerVisible( layerName, visible ) {
+		if ( this.model ) {
+			this.model.setLayerVisible( layerName, visible );
+		}
+	}
+
+	/**
+	 * Get layer metadata from the model
+	 * @param {string} layerName
+	 * @returns {Object|null}
+	 */
+	getModelLayerMetadata( layerName ) {
+		return this.model ? this.model.getLayerMetadata( layerName ) : null;
+	}
+
+	/**
+	 * Get tessellated shapes organized by layer (ready for CSG/export)
+	 * @param {string[]} [layerNames]
+	 * @param {Object} [options]
+	 * @returns {Map<string, Array>}
+	 */
+	getTessellatedByLayer( layerNames, options = {} ) {
+		if ( !this.model ) return new Map();
+		return this.model.getTessellatedByLayer( layerNames, options );
 	}
 }

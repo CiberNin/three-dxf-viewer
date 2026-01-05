@@ -1,9 +1,11 @@
 import { DXFViewer } from '../../src/dxfViewer.js';
 import { DXFExtruder } from '../../src/utils/dxfExtruder.js';
+import { GeometryModel, ModelExporter, clipLinesAgainstShapes } from '../../src/core/index.js';
 import { Boilerplate3D } from '../boilerplate3d.js';
 import { LineTracer } from '../lineTracer.js';
 import { Line2 } from 'three/examples/jsm/lines/Line2.js';
 import { LineGeometry } from 'three/examples/jsm/lines/LineGeometry.js';
+import { LineSegmentsGeometry } from 'three/examples/jsm/lines/LineSegmentsGeometry.js';
 import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js';
 import { Group, Matrix4 } from 'three';
 import GUI from 'lil-gui';
@@ -699,7 +701,8 @@ function rebuildGridVisualization() {
 			maxCol = Math.max( maxCol, pos.col );
 		}
 
-		const lines = [];
+		// Generate relief lines connecting grid centers
+		const reliefLines = [];
 		const distSq = ( a, b ) => ( a.x - b.x ) ** 2 + ( a.y - b.y ) ** 2;
 
 		for ( let r = 0; r <= maxRow; r++ ) {
@@ -709,60 +712,92 @@ function rebuildGridVisualization() {
 
 				// Connect to Right (r, c+1)
 				const pRight = gridMap[ r ]?.[ c + 1 ];
-				if ( pRight ) lines.push( [ p1, pRight ] );
+				if ( pRight ) {
+					reliefLines.push( {
+						start: { x: p1.x + partCenter.x, y: p1.y + partCenter.y },
+						end: { x: pRight.x + partCenter.x, y: pRight.y + partCenter.y }
+					} );
+				}
 
 				// Connect to Bottom (r+1, c)
 				const pBottom = gridMap[ r + 1 ]?.[ c ];
-				if ( pBottom ) lines.push( [ p1, pBottom ] );
+				if ( pBottom ) {
+					reliefLines.push( {
+						start: { x: p1.x + partCenter.x, y: p1.y + partCenter.y },
+						end: { x: pBottom.x + partCenter.x, y: pBottom.y + partCenter.y }
+					} );
+				}
 
 				// Connect Diagonals - split quad with shortest edge
 				const pBottomRight = gridMap[ r + 1 ]?.[ c + 1 ];
 				if ( pRight && pBottom && pBottomRight ) {
 					const d1 = distSq( p1, pBottomRight );
 					const d2 = distSq( pRight, pBottom );
-					if ( d1 < d2 ) lines.push( [ p1, pBottomRight ] );
-					else lines.push( [ pRight, pBottom ] );
+					if ( d1 < d2 ) {
+						reliefLines.push( {
+							start: { x: p1.x + partCenter.x, y: p1.y + partCenter.y },
+							end: { x: pBottomRight.x + partCenter.x, y: pBottomRight.y + partCenter.y }
+						} );
+					} else {
+						reliefLines.push( {
+							start: { x: pRight.x + partCenter.x, y: pRight.y + partCenter.y },
+							end: { x: pBottom.x + partCenter.x, y: pBottom.y + partCenter.y }
+						} );
+					}
 				}
 			}
 		}
 
-		if ( lines.length > 0 ) {
+		if ( reliefLines.length > 0 ) {
+			// Convert grid contours to shapes for clipping
+			// Only use outer contours (not holes) - holes should NOT clip lines
+			// Each contour has {points: [{x,y}], isHole: boolean}
+			const partShapes = gridContours
+				.filter( contour => !contour.isHole )
+				.map( contour => ( {
+					type: 'polyline',
+					points: contour.points,
+					closed: true
+				} ) );
+
+			// Clip relief lines against parts - removes portions inside parts
+			const clippedLines = clipLinesAgainstShapes( reliefLines, partShapes );
+
+			// Render clipped lines
 			const posArray = [];
-			for ( const line of lines ) {
-				const A = line[ 0 ];
-				const B = line[ 1 ];
-				// Relief lines connect imposter centers.
-				// Imposter center in world space = grid position + part center offset.
+			for ( const line of clippedLines ) {
 				posArray.push(
-					( A.x + partCenter.x ) * unitScale,
-					( A.y + partCenter.y ) * unitScale,
+					line.start.x * unitScale,
+					line.start.y * unitScale,
 					0.01
 				);
 				posArray.push(
-					( B.x + partCenter.x ) * unitScale,
-					( B.y + partCenter.y ) * unitScale,
+					line.end.x * unitScale,
+					line.end.y * unitScale,
 					0.01
 				);
 			}
 
-			const lineGeometry = new LineGeometry();
-			lineGeometry.setPositions( posArray );
+			if ( posArray.length > 0 ) {
+				const lineGeometry = new LineSegmentsGeometry();
+				lineGeometry.setPositions( posArray );
 
-			const lineMaterial = new LineMaterial( {
-				color: 0xffa500, // Orange
-				linewidth: params.lineWidth * 0.5,
-				depthTest: true,
-				transparent: true,
-				opacity: 0.8
-			} );
-			lineMaterial.resolution.set( window.innerWidth - PANEL_WIDTH, window.innerHeight );
-			reliefMaterials.push( lineMaterial );
+				const lineMaterial = new LineMaterial( {
+					color: 0xffa500, // Orange
+					linewidth: params.lineWidth * 0.5,
+					depthTest: true,
+					transparent: true,
+					opacity: 0.8
+				} );
+				lineMaterial.resolution.set( window.innerWidth - PANEL_WIDTH, window.innerHeight );
+				reliefMaterials.push( lineMaterial );
 
-			const line2 = new Line2( lineGeometry, lineMaterial );
-			line2.computeLineDistances();
-			line2.renderOrder = 2;
+				const line2 = new Line2( lineGeometry, lineMaterial );
+				line2.computeLineDistances();
+				line2.renderOrder = 2;
 
-			reliefGroup.add( line2 );
+				reliefGroup.add( line2 );
+			}
 			modelGroup.add( reliefGroup );
 		}
 	}
@@ -1279,6 +1314,30 @@ function createGUI() {
 		}
 	} }, 'clearPDF' ).name( 'Clear PDF' );
 
+	// Model Export folder - exports from the single source of truth
+	const exportFolder = gui.addFolder( 'Export Layers' );
+	exportFolder.close();
+
+	exportFolder.add( { exportAllDxf: () => {
+		if ( viewer.model ) {
+			viewer.downloadLayersDxf( undefined, 'all-layers.dxf' );
+		}
+	} }, 'exportAllDxf' ).name( 'Export All Layers (DXF)' );
+
+	exportFolder.add( { exportAllSvg: () => {
+		if ( viewer.model ) {
+			viewer.downloadLayersSvg( undefined, 'all-layers.svg' );
+		}
+	} }, 'exportAllSvg' ).name( 'Export All Layers (SVG)' );
+
+	exportFolder.add( { showLayers: () => {
+		if ( viewer.model ) {
+			const names = viewer.getModelLayerNames();
+			console.log( 'Available layers:', names );
+			alert( 'Layers:\n' + names.join( '\n' ) );
+		}
+	} }, 'showLayers' ).name( 'Show Layer Names' );
+
 	// Apply initial lock state
 	three.setLockView( params.lockView );
 
@@ -1476,9 +1535,9 @@ async function finishLoading( dxf ) {
 		rebuildOffsetVisualization();
 	}
 
-	// Build grid visualization if enabled
+	// Optimize grid spacing on initial load, then build visualization
 	if ( params.showGrid ) {
-		rebuildGridVisualization();
+		onOptimizeSpacing();
 	}
 
 	// Start trace animation if enabled by default

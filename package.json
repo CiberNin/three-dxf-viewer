@@ -56,6 +56,8 @@
         "vue": "3.5.13"
     },
     "dependencies": {
+        "@flatten-js/core": "^1.6.10",
+        "@flatten-js/polygon-offset": "^1.1.4",
         "@fortawesome/fontawesome-free": "^7.1.0",
         "dxf": "5.3.0",
         "dxf-writer": "^1.18.4",
