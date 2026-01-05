@@ -489,7 +489,7 @@ $SKPOLY
   9
 $TDCREATE
  40
-2461038.741284722
+2461046.266400463
   9
 $TDUCREATE
  40
@@ -497,7 +497,7 @@ $TDUCREATE
   9
 $TDUPDATE
  40
-2461038.741284722
+2461046.266400463
   9
 $TDUUPDATE
  40
@@ -549,7 +549,7 @@ $SPLINESEGS
   9
 $HANDSEED
   5
-35
+38
   9
 $SURFTAB1
  70
@@ -929,11 +929,11 @@ $PSTYLEMODE
   9
 $FINGERPRINTGUID
   2
-{C522826F-6750-4752-971C-6E52A9BA158D}
+{F9148A6D-3E55-485C-B89D-CD2CB5FDB947}
   9
 $VERSIONGUID
   2
-{EE6F0A9B-0861-457C-ACB1-298237D5DCF7}
+{AD16EF0B-68CB-442A-970F-DB88D97EB5CE}
   9
 $EXTNAMES
 290
@@ -1323,9 +1323,9 @@ ISM
   0
 CLASS
   1
-LAYOUT
+ACDBPLACEHOLDER
   2
-AcDbLayout
+AcDbPlaceHolder
   3
 ObjectDBX Classes
  90
@@ -1339,9 +1339,9 @@ ObjectDBX Classes
   0
 CLASS
   1
-ACDBPLACEHOLDER
+LAYOUT
   2
-AcDbPlaceHolder
+AcDbLayout
   3
 ObjectDBX Classes
  90
@@ -1549,7 +1549,7 @@ LAYER
 100
 AcDbSymbolTable
  70
-2
+5
   0
 LAYER
   5
@@ -1594,6 +1594,78 @@ Defpoints
 Continuous
 290
 0
+370
+-3
+390
+13
+347
+21
+  0
+LAYER
+  5
+2F
+330
+1
+100
+AcDbSymbolTableRecord
+100
+AcDbLayerTableRecord
+  2
+OUTER
+ 70
+0
+ 62
+7
+  6
+Continuous
+370
+-3
+390
+13
+347
+21
+  0
+LAYER
+  5
+30
+330
+1
+100
+AcDbSymbolTableRecord
+100
+AcDbLayerTableRecord
+  2
+HOLES
+ 70
+0
+ 62
+5
+  6
+Continuous
+370
+-3
+390
+13
+347
+21
+  0
+LAYER
+  5
+31
+330
+1
+100
+AcDbSymbolTableRecord
+100
+AcDbLayerTableRecord
+  2
+SLOTS
+ 70
+0
+ 62
+3
+  6
+Continuous
 370
 -3
 390
@@ -1701,7 +1773,7 @@ ACAD
   0
 APPID
   5
-32
+35
 330
 3
 100
@@ -1715,7 +1787,7 @@ HATCHBACKGROUNDCOLOR
   0
 APPID
   5
-33
+36
 330
 3
 100
@@ -2025,13 +2097,13 @@ ENTITIES
   0
 LWPOLYLINE
   5
-2F
+32
 330
 17
 100
 AcDbEntity
   8
-0
+OUTER
 100
 AcDbPolyline
  90
@@ -2063,15 +2135,13 @@ AcDbPolyline
   0
 CIRCLE
   5
-30
+33
 330
 17
 100
 AcDbEntity
   8
-0
- 62
-5
+HOLES
 100
 AcDbCircle
  10
@@ -2085,13 +2155,13 @@ AcDbCircle
   0
 LWPOLYLINE
   5
-31
+34
 330
 17
 100
 AcDbEntity
   8
-0
+SLOTS
 100
 AcDbPolyline
  90
@@ -3107,7 +3177,7 @@ CREATED_BY_EZDXF
   3
 WRITTEN_BY_EZDXF
 350
-34
+37
   0
 DICTIONARYVAR
   5
@@ -3119,11 +3189,11 @@ DictionaryVariables
 280
 0
   1
-1.4.3 @ 2025-12-28T23:47:27.527045+00:00
+1.4.3 @ 2026-01-05T12:23:37.989235+00:00
   0
 DICTIONARYVAR
   5
-34
+37
 330
 2D
 100
@@ -3131,7 +3201,7 @@ DictionaryVariables
 280
 0
   1
-1.4.3 @ 2025-12-28T23:47:27.527856+00:00
+1.4.3 @ 2026-01-05T12:23:37.990415+00:00
   0
 ENDSEC
   0

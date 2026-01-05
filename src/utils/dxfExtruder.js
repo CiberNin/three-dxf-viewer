@@ -10,7 +10,8 @@ import {
 	Box3,
 	ArcCurve,
 	EllipseCurve,
-	BufferAttribute
+	BufferAttribute,
+	Group
 } from 'three';
 import * as createArcFromPolyline from 'dxf/lib/util/createArcForLWPolyline';
 
@@ -108,6 +109,74 @@ export class DXFExtruder extends EventEmitter {
 	}
 
 	/**
+	 * Validates a DXF for multi-part extrusion.
+	 * Groups contours into parts where each part has an outer boundary and its holes.
+	 * @param {Object} dxfData - Parsed DXF data from DXFViewer.lastDXF
+	 * @returns {Object} { isValid: boolean, error?: string, parts: [{outer, holes}] }
+	 */
+	validateMultiple( dxfData ) {
+		if ( !dxfData || !dxfData.entities ) {
+			return { isValid: false, error: ExtrusionError.EMPTY_DXF, parts: [] };
+		}
+
+		// Extract all closed contours
+		const contours = this._extractClosedContours( dxfData );
+
+		if ( contours.length === 0 ) {
+			return { isValid: false, error: ExtrusionError.NO_CLOSED_SHAPES, parts: [] };
+		}
+
+		// Calculate bounding boxes and areas for each contour
+		contours.forEach( c => {
+			c.box = this._calculateBoundingBox( c.points );
+			c.area = this._calculateArea( c.box );
+		} );
+
+		// Sort by area descending
+		contours.sort( ( a, b ) => b.area - a.area );
+
+		// Group contours into parts: find outer boundaries and their holes
+		const parts = [];
+		const assigned = new Set();
+
+		for ( let i = 0; i < contours.length; i++ ) {
+			if ( assigned.has( i ) ) continue;
+
+			const outer = contours[ i ];
+			const holes = [];
+
+			// Find all smaller contours contained within this one
+			for ( let j = i + 1; j < contours.length; j++ ) {
+				if ( assigned.has( j ) ) continue;
+
+				if ( this._isContainedIn( contours[ j ], outer ) ) {
+					// Check it's not contained in any of the holes we've found
+					let inHole = false;
+					for ( const hole of holes ) {
+						if ( this._isContainedIn( contours[ j ], hole ) ) {
+							inHole = true;
+							break;
+						}
+					}
+					if ( !inHole ) {
+						holes.push( contours[ j ] );
+						assigned.add( j );
+					}
+				}
+			}
+
+			parts.push( { outer, holes } );
+			assigned.add( i );
+		}
+
+		return {
+			isValid: true,
+			parts,
+			contours
+		};
+	}
+
+	/**
 	 * Extracts closed shape data from DXF entities.
 	 * @param {Object} dxfData - Parsed DXF data
 	 * @returns {Object} { outer: {points}, holes: [{points}] }
@@ -183,6 +252,38 @@ export class DXFExtruder extends EventEmitter {
 		mesh.name = 'ExtrudedDXF';
 
 		return mesh;
+	}
+
+	/**
+	 * Creates extruded 3D geometry from multiple parts.
+	 * @param {Array<{outer, holes}>} parts - Array of parts from validateMultiple()
+	 * @param {number} thickness - Extrusion depth
+	 * @param {Object} options - Optional settings (same as extrude)
+	 * @returns {THREE.Group} Group containing all extruded meshes
+	 */
+	extrudeMultiple( parts, thickness, options = {} ) {
+		const group = new Group();
+		group.name = 'ExtrudedDXFParts';
+
+		// Create shared material if not provided
+		const sharedMaterial = options.material ?? new MeshStandardMaterial( {
+			color: 0x808080,
+			metalness: 0.3,
+			roughness: 0.7,
+			side: DoubleSide
+		} );
+
+		for ( let i = 0; i < parts.length; i++ ) {
+			const part = parts[ i ];
+			const mesh = this.extrude( part, thickness, {
+				...options,
+				material: sharedMaterial
+			} );
+			mesh.name = `ExtrudedPart_${i}`;
+			group.add( mesh );
+		}
+
+		return group;
 	}
 
 	/**

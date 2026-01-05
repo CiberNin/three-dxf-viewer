@@ -17,6 +17,11 @@ doc = ezdxf.new('R2010')
 # Set units to inches ($INSUNITS = 1)
 doc.units = units.IN
 
+# Create layers with different colors
+doc.layers.add('OUTER', color=7)      # White
+doc.layers.add('HOLES', color=5)      # Blue
+doc.layers.add('SLOTS', color=3)      # Green
+
 msp = doc.modelspace()
 
 # Trapezoid dimensions (approximately 1 foot / 12 inches)
@@ -80,13 +85,13 @@ outer_points = [
     (p3[0], p3[1], 0, 0, 0),
     (tangent_left[0], tangent_left[1], 0, 0, bulge),  # bulge for rounded corner
 ]
-msp.add_lwpolyline(outer_points, close=True)
+msp.add_lwpolyline(outer_points, close=True, dxfattribs={'layer': 'OUTER'})
 
 # Add center hole as a circle (blue color)
 center_x = bottom_width / 2
 center_y = height / 2
 hole_radius = 0.75
-msp.add_circle((center_x, center_y), hole_radius, dxfattribs={'color': 5})  # 5 = blue
+msp.add_circle((center_x, center_y), hole_radius, dxfattribs={'layer': 'HOLES'})
 
 # Add slot parallel to right non-parallel edge
 slot_length = 3.0
@@ -131,7 +136,7 @@ slot_points = [
     (round_tangent2[0], round_tangent2[1], 0, 0, 0),
     (flat_corner2[0], flat_corner2[1], 0, 0, 0),
 ]
-msp.add_lwpolyline(slot_points, close=True)
+msp.add_lwpolyline(slot_points, close=True, dxfattribs={'layer': 'SLOTS'})
 
 # Save the DXF file
 doc.saveas('trapezoid_v3.dxf')

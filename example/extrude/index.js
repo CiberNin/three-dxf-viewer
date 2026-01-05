@@ -52,7 +52,7 @@ const params = {
 	thickness: 3,
 	lineWidth: 2,
 	traceSpeed: 20,
-	traceAnimation: true,
+	traceAnimation: false,
 	smoothAngle: 30,
 	traceSegmentLength: 2.0,
 	traceFadeMs: 5000,
@@ -60,7 +60,7 @@ const params = {
 	lockView: true,
 	// Offset/kerf compensation params
 	offsetAmount: 0.1,
-	showOffset: true,
+	showOffset: false,
 	// Grid layout params
 	showGrid: true,
 	gridDirection: 'horizontal',
@@ -71,7 +71,7 @@ const params = {
 	gridFlipAdjacent: false,
 	gridMinSpacing: 5,
 	gridImposterType: 'trapezoid',
-	showImposters: true,
+	showImposters: false,
 	exportImposters: true,
 	showReliefCuts: true,
 	cameraMode: 'ortho',
@@ -244,6 +244,16 @@ function convertToLine2( dxfGroup ) {
 function updateLineWidth() {
 	for ( const material of line2Materials ) {
 		material.linewidth = params.lineWidth;
+		material.resolution.set( window.innerWidth - PANEL_WIDTH, window.innerHeight );
+	}
+	// Also update grid copy materials
+	for ( const material of gridMaterials ) {
+		material.linewidth = params.lineWidth;
+		material.resolution.set( window.innerWidth - PANEL_WIDTH, window.innerHeight );
+	}
+	// Also update imposter materials
+	for ( const material of imposterMaterials ) {
+		material.linewidth = params.lineWidth * 0.5;
 		material.resolution.set( window.innerWidth - PANEL_WIDTH, window.innerHeight );
 	}
 }
@@ -453,12 +463,20 @@ function getPartContours() {
 	const contours = [];
 
 	if ( lastValidation.outer && lastValidation.outer.points ) {
-		contours.push( { points: lastValidation.outer.points, isHole: false } );
+		contours.push( {
+			points: lastValidation.outer.points,
+			isHole: false,
+			layer: lastValidation.outer.entity?.layer || '0'
+		} );
 	}
 
 	for ( const hole of ( lastValidation.holes || [] ) ) {
 		if ( hole.points ) {
-			contours.push( { points: hole.points, isHole: true } );
+			contours.push( {
+				points: hole.points,
+				isHole: true,
+				layer: hole.entity?.layer || '0'
+			} );
 		}
 	}
 
@@ -485,6 +503,12 @@ function getPartCenter() {
 	}
 
 	return { x: 0, y: 0 };
+}
+
+// Rebuild both grid visualization and extrusion (for grid param changes)
+function rebuildGridAndExtrusion() {
+	rebuildGridVisualization();
+	rebuildExtrusion( true );
 }
 
 // Rebuild grid visualization
@@ -597,6 +621,9 @@ function rebuildGridVisualization() {
 	gridGroup = new Group();
 	gridGroup.name = 'grid-visualization';
 
+	// Get layer colors from DXF viewer for proper layer coloring
+	const layerColors = viewer.layers || {};
+
 	for ( const contour of gridContours ) {
 		if ( !contour.points || contour.points.length < 2 ) continue;
 
@@ -617,13 +644,19 @@ function rebuildGridVisualization() {
 		const lineGeometry = new LineGeometry();
 		lineGeometry.setPositions( posArray );
 
-		// Use same color as original part lines (white/black)
+		// Look up color from layer, fallback to white
+		let color = 0xffffff;
+		if ( contour.layer && layerColors[ contour.layer ] ) {
+			color = layerColors[ contour.layer ].color;
+		}
+
 		const lineMaterial = new LineMaterial( {
-			color: 0xffffff,
-			linewidth: params.lineWidth * 0.7, // Slightly thinner for grid copies
+			color: color,
+			linewidth: params.lineWidth,
 			depthTest: true,
-			transparent: true,
-			opacity: 0.6
+			polygonOffset: true,
+			polygonOffsetFactor: -1,
+			polygonOffsetUnits: -1
 		} );
 		lineMaterial.resolution.set( window.innerWidth - PANEL_WIDTH, window.innerHeight );
 		gridMaterials.push( lineMaterial );
@@ -960,61 +993,116 @@ function onOptimizeSpacing() {
 	if ( gridMasonryOffsetController ) gridMasonryOffsetController.updateDisplay();
 	if ( gridFlipAdjacentController ) gridFlipAdjacentController.updateDisplay();
 
-	// Rebuild visualization with optimized params
-	rebuildGridVisualization();
+	// Rebuild visualization and extrusion with optimized params
+	rebuildGridAndExtrusion();
 }
 
 // Rebuild extrusion with current thickness (skipCenterCamera = true when just changing thickness)
 function rebuildExtrusion( skipCenterCamera = false ) {
 	if ( !viewer.lastDXF ) return;
 
-	// Remove old extruded mesh if exists
+	// Remove old extruded mesh/group if exists
 	if ( currentExtrudedMesh ) {
 		modelGroup.remove( currentExtrudedMesh );
-		currentExtrudedMesh.geometry.dispose();
-		currentExtrudedMesh.material.dispose();
+		// Dispose geometry and materials
+		currentExtrudedMesh.traverse( obj => {
+			if ( obj.geometry ) obj.geometry.dispose();
+			if ( obj.material ) {
+				if ( Array.isArray( obj.material ) ) {
+					obj.material.forEach( m => m.dispose() );
+				} else {
+					obj.material.dispose();
+				}
+			}
+		} );
 		currentExtrudedMesh = null;
 	}
 
 	try {
-		// Validate and extract shape
-		const validation = extruder.validate( viewer.lastDXF );
-		if ( !validation.isValid ) {
-			showError( validation.error );
-			return;
-		}
-
-		// Create extruded mesh
-		const shapeData = {
-			outer: validation.outer,
-			holes: validation.holes
-		};
-
 		// Get the unit scale from the viewer (DXF units to mm)
-		// viewer.unit is the raw $INSUNITS value: 1=inches, 4=mm, etc.
 		const unitScale = viewer.getUnitScale();
 
-		// Log outer contour for debugging
-		if ( validation.outer && validation.outer.points ) {
-			const pts = validation.outer.points;
-			const minX = Math.min( ...pts.map( p => p.x ) );
-			const maxX = Math.max( ...pts.map( p => p.x ) );
-			const minY = Math.min( ...pts.map( p => p.y ) );
-			const maxY = Math.max( ...pts.map( p => p.y ) );
-			console.log( `Outer contour bounds (DXF units): X[${minX.toFixed( 2 )}, ${maxX.toFixed( 2 )}] Y[${minY.toFixed( 2 )}, ${maxY.toFixed( 2 )}]` );
-			console.log( `Unit scale: ${unitScale} (viewer.unit=${viewer.unit}, unitName=${viewer.unitName})` );
-			console.log( `Scaled bounds (mm): X[${( minX * unitScale ).toFixed( 2 )}, ${( maxX * unitScale ).toFixed( 2 )}] Y[${( minY * unitScale ).toFixed( 2 )}, ${( maxY * unitScale ).toFixed( 2 )}]` );
+		// If grid is enabled, use grid contours (all copies); otherwise use original DXF
+		let parts = [];
+
+		if ( params.showGrid ) {
+			// Get grid contours which include all positioned copies
+			const partContours = getPartContours();
+			const partCenter = getPartCenter();
+			const gridResult = computeGridPositions( {
+				contours: partContours,
+				center: partCenter,
+				mainOffset: params.gridMainOffset / unitScale,
+				crossOffset: params.gridCrossOffset / unitScale,
+				masonryOffset: params.gridMasonryOffset / unitScale,
+				direction: params.gridDirection,
+				rotation: params.gridRotation,
+				flipAdjacent: params.gridFlipAdjacent
+			} );
+
+			const gridContours = generateGridContours( {
+				contours: partContours,
+				positions: gridResult.positions,
+				center: partCenter
+			} );
+
+			// Group contours by gridIndex to form parts
+			const partsByIndex = new Map();
+			for ( const contour of gridContours ) {
+				const idx = contour.gridIndex;
+				if ( !partsByIndex.has( idx ) ) {
+					partsByIndex.set( idx, { outers: [], holes: [] } );
+				}
+				if ( contour.isHole ) {
+					partsByIndex.get( idx ).holes.push( contour );
+				} else {
+					partsByIndex.get( idx ).outers.push( contour );
+				}
+			}
+
+			// Convert to parts array for extruder
+			for ( const [ idx, group ] of partsByIndex ) {
+				// Each outer contour becomes a part with its holes
+				for ( const outer of group.outers ) {
+					parts.push( {
+						outer: { points: outer.points },
+						holes: group.holes.map( h => ( { points: h.points } ) )
+					} );
+				}
+			}
+
+			console.log( `Grid extrusion: ${parts.length} parts from ${gridContours.length} contours` );
+			// Debug: log first point of each part to verify positions
+			for ( let i = 0; i < Math.min( 3, parts.length ); i++ ) {
+				const p = parts[ i ].outer.points[ 0 ];
+				console.log( `  Part ${i} first point: (${p.x.toFixed( 2 )}, ${p.y.toFixed( 2 )})` );
+			}
+		} else {
+			// Use original DXF validation for single part
+			const validation = extruder.validateMultiple( viewer.lastDXF );
+			if ( !validation.isValid ) {
+				showError( validation.error );
+				return;
+			}
+			parts = validation.parts;
+			console.log( `Single extrusion: ${parts.length} parts` );
+		}
+
+		if ( parts.length === 0 ) {
+			showError( 'No parts to extrude' );
+			return;
 		}
 
 		// Thickness slider is in mm, convert to DXF native units
 		const thicknessInDxfUnits = params.thickness / unitScale;
 
-		currentExtrudedMesh = extruder.extrude( shapeData, thicknessInDxfUnits, {
+		// Extrude all parts
+		currentExtrudedMesh = extruder.extrudeMultiple( parts, thicknessInDxfUnits, {
 			centerZ: false,
 			smoothAngle: params.smoothAngle
 		} );
 
-		// Scale the mesh to match the DXF group (which is scaled by unitScale)
+		// Scale the group to match the DXF group (which is scaled by unitScale)
 		currentExtrudedMesh.scale.set( unitScale, unitScale, unitScale );
 
 		// Position extrusion so front face is at z=0 (in scaled coordinates)
@@ -1022,9 +1110,6 @@ function rebuildExtrusion( skipCenterCamera = false ) {
 
 		// Set render order - DXF lines use polygon offset to render on top
 		currentExtrudedMesh.renderOrder = 0;
-
-		// Compute bounding box for the geometry
-		currentExtrudedMesh.geometry.computeBoundingBox();
 
 		modelGroup.add( currentExtrudedMesh );
 		updateLayerSpacing();
@@ -1223,39 +1308,39 @@ function createGUI() {
 
 	gridFolder.add( params, 'showGrid' )
 		.name( 'Show Grid' )
-		.onChange( rebuildGridVisualization );
+		.onChange( rebuildGridAndExtrusion );
 
 	gridFolder.add( params, 'gridDirection', [ 'horizontal', 'vertical' ] )
 		.name( 'Direction' )
-		.onChange( rebuildGridVisualization );
+		.onChange( rebuildGridAndExtrusion );
 
 	gridMainOffsetController = gridFolder.add( params, 'gridMainOffset', 0, 500, 0.5 )
 		.name( 'Main Offset' )
-		.onChange( rebuildGridVisualization );
+		.onChange( rebuildGridAndExtrusion );
 	addUnitAdornment( gridMainOffsetController, 'mm' );
 
 	gridCrossOffsetController = gridFolder.add( params, 'gridCrossOffset', 0, 500, 0.5 )
 		.name( 'Cross Offset' )
-		.onChange( rebuildGridVisualization );
+		.onChange( rebuildGridAndExtrusion );
 	addUnitAdornment( gridCrossOffsetController, 'mm' );
 
 	gridMasonryOffsetController = gridFolder.add( params, 'gridMasonryOffset', -200, 200, 0.5 )
 		.name( 'Masonry Offset' )
-		.onChange( rebuildGridVisualization );
+		.onChange( rebuildGridAndExtrusion );
 	addUnitAdornment( gridMasonryOffsetController, 'mm' );
 
 	gridRotationController = gridFolder.add( params, 'gridRotation', 0, 360, 1 )
 		.name( 'Rotation' )
-		.onChange( rebuildGridVisualization );
+		.onChange( rebuildGridAndExtrusion );
 	addUnitAdornment( gridRotationController, '°' );
 
 	gridFlipAdjacentController = gridFolder.add( params, 'gridFlipAdjacent' )
 		.name( 'Flip Adjacent' )
-		.onChange( rebuildGridVisualization );
+		.onChange( rebuildGridAndExtrusion );
 
 	const minSpacingController = gridFolder.add( params, 'gridMinSpacing', 0, 100, 0.5 )
 		.name( 'Min Spacing' )
-		.onChange( rebuildGridVisualization );
+		.onChange( rebuildGridAndExtrusion );
 	addUnitAdornment( minSpacingController, 'mm' );
 
 	gridFolder.add( params, 'gridImposterType', [ 'box', 'circle', 'trapezoid', 'triangle', 'hex' ] )

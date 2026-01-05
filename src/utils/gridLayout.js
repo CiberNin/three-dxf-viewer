@@ -262,10 +262,10 @@ export function transformPoints( points, translateX, translateY, rotation, cente
 /**
  * Generate all grid instances of a contour set.
  * @param {Object} options
- * @param {Array<{points: Array<{x, y}>, isHole?: boolean}>} options.contours - Original contours
+ * @param {Array<{points: Array<{x, y}>, isHole?: boolean, layer?: string}>} options.contours - Original contours
  * @param {Array<{x, y, rotation}>} options.positions - Grid positions
  * @param {{x: number, y: number}} options.center - Part center for rotation
- * @returns {Array<{points: Array<{x, y}>, isHole?: boolean, gridIndex: number}>}
+ * @returns {Array<{points: Array<{x, y}>, isHole?: boolean, gridIndex: number, layer?: string}>}
  */
 export function generateGridContours( options ) {
 	const { contours, positions, center = { x: 0, y: 0 } } = options;
@@ -287,7 +287,8 @@ export function generateGridContours( options ) {
 			result.push( {
 				points: transformed,
 				isHole: contour.isHole || false,
-				gridIndex: i
+				gridIndex: i,
+				layer: contour.layer
 			} );
 		}
 	}
