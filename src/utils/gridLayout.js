@@ -412,39 +412,37 @@ function optimizeHex( imposter, minSpacing, direction ) {
 		}
 	}
 
-	const bounds = getImposterBounds( imposter, bestRotation );
-
 	let mainOffset, crossOffset, masonryOffset;
+	let finalRotation = bestRotation;
 
 	if ( direction === 'horizontal' ) {
-		// Honeycomb: Pointy Top hexes.
+		// Honeycomb: Pointy Top hexes (vertical edges on sides).
 		// Rows stack horizontally.
 		// Row 0: [Hex] [Hex] ... (Horizontal spacing = Width)
 		// Row 1: Shifted by Width/2.
 		// Vertical spacing = 0.75 * Height (nesting).
-		
+		const bounds = getImposterBounds( imposter, finalRotation );
+
 		mainOffset = bounds.width + minSpacing;
 		crossOffset = bounds.height * 0.75 + minSpacing;
 		masonryOffset = mainOffset / 2;
 	} else {
-		// Vertical direction: Flat Top hexes?
-		// User requested "flats are vertical", which implies Pointy Top.
-		// If layout is vertical, we stack cols?
-		// Let's stick to Pointy Top orientation as requested ("flats are vertical").
-		// If Pointy Top:
-		// Cols stack vertically.
-		// Col 0: Top, Bottom... (Vertical spacing = Height)
-		// Col 1: Shifted vertically by Height/2?
-		// Horizontal spacing = 0.75 * Width?
-		// This creates vertical honeycomb.
-		
+		// Vertical direction: Flat Top hexes (horizontal edges on top/bottom).
+		// Rotate 30° (π/6) from Pointy Top to get Flat Top orientation.
+		// This swaps width/height roles for proper vertical honeycomb.
+		finalRotation = bestRotation + Math.PI / 6;
+		const bounds = getImposterBounds( imposter, finalRotation );
+
+		// Cols stack vertically along Y (main axis).
+		// Rows offset horizontally by crossOffset.
+		// Masonry shifts alternate columns by half the main spacing.
 		mainOffset = bounds.height + minSpacing; // Spacing along Y (Main)
 		crossOffset = bounds.width * 0.75 + minSpacing; // Spacing along X (Cross)
 		masonryOffset = mainOffset / 2;
 	}
 
 	return {
-		rotation: bestRotation * 180 / Math.PI,
+		rotation: finalRotation * 180 / Math.PI,
 		mainOffset: mainOffset,
 		crossOffset: crossOffset,
 		masonryOffset: masonryOffset,
@@ -557,21 +555,30 @@ function optimizeTriangle( imposter, minSpacing, direction ) {
  * mainOffset = (bottomWidth + topWidth) / 2 + minSpacing
  */
 function optimizeTrapezoid( imposter, minSpacing, direction ) {
-	const bounds = getImposterBounds( imposter, 0 );
 	const pts = imposter.points;
 
+	// For vertical direction, rotate 90° so parallel edges stack vertically
+	const baseRotation = direction === 'vertical' ? 90 : 0;
+	const baseRotationRad = baseRotation * Math.PI / 180;
+
+	const bounds = getImposterBounds( imposter, baseRotationRad );
+
+	// After rotation, bounds gives us the new width/height.
+	// For horizontal: main axis is X, so mainDim = width
+	// For vertical: main axis is Y, so mainDim = height
 	let mainDim, crossDim;
 	if ( direction === 'horizontal' ) {
 		mainDim = bounds.width;
 		crossDim = bounds.height;
 	} else {
+		// Vertical: main axis is Y
+		// After 90° rotation, the original width is now height
 		mainDim = bounds.height;
 		crossDim = bounds.width;
 	}
 
-	// Analyze trapezoid geometry
+	// Analyze trapezoid geometry (at original orientation)
 	let isRectangle = false;
-	let optimizedMainDim = mainDim; // Default to full width
 
 	if ( pts && pts.length === 4 ) {
 		// Trapezoid vertices: 0=bottom-left, 1=bottom-right, 2=top-right, 3=top-left
@@ -583,20 +590,12 @@ function optimizeTrapezoid( imposter, minSpacing, direction ) {
 		// Rectangle if parallel edges are equal length
 		const tolerance = 1e-6;
 		isRectangle = Math.abs( bottomWidth - topWidth ) < tolerance;
-
-		if ( !isRectangle ) {
-			// For flip-adjacent trapezoids, the optimal spacing is the average
-			// of the two parallel edge widths. When one is flipped 180°, its
-			// wide edge aligns with the other's wide edge, and the centerlines
-			// are separated by (wide + narrow) / 2.
-			optimizedMainDim = ( bottomWidth + topWidth ) / 2;
-		}
 	}
 
 	if ( isRectangle ) {
 		// No flip benefit for rectangles
 		return {
-			rotation: 0,
+			rotation: baseRotation,
 			mainOffset: mainDim + minSpacing,
 			crossOffset: crossDim + minSpacing,
 			masonryOffset: 0,
@@ -605,22 +604,39 @@ function optimizeTrapezoid( imposter, minSpacing, direction ) {
 	}
 
 	// Use generic separation solver for optimal nesting of flipped trapezoids
-	// Fixed: Normal orientation centered at 0
-	// Sliding: Rotated 180 centered at 0 (before shift)
 	const center = imposter.center || { x: 0, y: 0 };
-	const fixedPoints = pts.map( p => ( { x: p.x - center.x, y: p.y - center.y } ) );
-	const slidingPoints = fixedPoints.map( p => ( { x: -p.x, y: -p.y } ) ); // Rotate 180
 
-	// Calculate optimal horizontal spacing
-	let optimalSpacing = computeSeparation( fixedPoints, slidingPoints, minSpacing );
+	// Apply base rotation to points (this matches what will be rendered)
+	const cos = Math.cos( baseRotationRad );
+	const sin = Math.sin( baseRotationRad );
+	const rotatedPoints = pts.map( p => {
+		const dx = p.x - center.x;
+		const dy = p.y - center.y;
+		return {
+			x: dx * cos - dy * sin,
+			y: dx * sin + dy * cos
+		};
+	} );
 
-	// Ensure valid spacing (fallback to bounding box width if calculation fails)
+	// computeSeparation slides along X axis to find separation (assumes CCW winding)
+	// For horizontal: main axis is X, use rotated points directly
+	// For vertical: main axis is Y, swap x/y so computeSeparation computes Y separation
+	//               Swapping x/y reverses winding, so also reverse point order to restore CCW
+	const inputPoints = direction === 'vertical'
+		? rotatedPoints.map( p => ( { x: p.y, y: p.x } ) ).reverse()
+		: rotatedPoints;
+
+	// Flip 180° = negate both x and y (IDENTICAL logic for both directions)
+	const slidingPoints = inputPoints.map( p => ( { x: -p.x, y: -p.y } ) );
+	let optimalSpacing = computeSeparation( inputPoints, slidingPoints, minSpacing );
+
+	// Ensure valid spacing (fallback to bounding box dimension if calculation fails)
 	if ( !isFinite( optimalSpacing ) || optimalSpacing < minSpacing ) {
-		optimalSpacing = bounds.width + minSpacing;
+		optimalSpacing = mainDim + minSpacing;
 	}
 
 	return {
-		rotation: 0,
+		rotation: baseRotation,
 		mainOffset: optimalSpacing,
 		crossOffset: crossDim + minSpacing,
 		masonryOffset: 0,

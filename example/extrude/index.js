@@ -570,25 +570,12 @@ function rebuildGridVisualization() {
 		cols: 3
 	} );
 
-	// Apply rotation to main model group
-	// The grid logic assumes the center part rotates in place.
-	// We rotate the modelGroup around the part center (scaled to world units).
-	if ( currentImposter && modelGroup ) {
-		const center = getPartCenter();
-		const worldCenterX = center.x * unitScale;
-		const worldCenterY = center.y * unitScale;
-		const rotationRad = params.gridRotation * Math.PI / 180;
+	// Reset modelGroup matrix to identity - extrusions will have rotation baked
+	// in via generateGridContours, so no additional rotation needed.
+	modelGroup.matrix.identity();
+	modelGroup.updateMatrixWorld( true );
 
-		const m = new Matrix4();
-		// T(C) * R * T(-C)
-		m.makeTranslation( worldCenterX, worldCenterY, 0 );
-		m.multiply( new Matrix4().makeRotationZ( rotationRad ) );
-		m.multiply( new Matrix4().makeTranslation( -worldCenterX, -worldCenterY, 0 ) );
-
-		modelGroup.matrix.copy( m );
-		modelGroup.updateMatrixWorld( true );
-	}
-
+	// Update layer spacing (also updates DXF matrix with scale and rotation)
 	updateLayerSpacing();
 
 	// Update GUI to show clamped values
@@ -1147,16 +1134,35 @@ function addUnitAdornment( controller, unit ) {
 	}
 }
 
+// Update DXF group matrix to include scale and rotation
+function updateDxfGroupMatrix() {
+	if ( !currentDXFGroup ) return;
+
+	const unitScale = viewer.getUnitScale();
+	const center = getPartCenter();
+	const rotationRad = params.showGrid ? ( params.gridRotation * Math.PI / 180 ) : 0;
+
+	const m = new Matrix4();
+	// Scale, then rotate around center in DXF coordinate space
+	// Matrix: Scale * T(C) * R * T(-C)
+	m.makeScale( unitScale, unitScale, unitScale );
+	m.multiply( new Matrix4().makeTranslation( center.x, center.y, 0 ) );
+	m.multiply( new Matrix4().makeRotationZ( rotationRad ) );
+	m.multiply( new Matrix4().makeTranslation( -center.x, -center.y, 0 ) );
+
+	currentDXFGroup.matrix.copy( m );
+	currentDXFGroup.matrixAutoUpdate = false;
+	currentDXFGroup.updateMatrixWorld( true );
+}
+
 // Update layer positions for exploded view
 function updateLayerSpacing() {
 	if ( !modelGroup ) return;
 	const spacing = params.layerSpacing;
 	const unitScale = viewer.getUnitScale();
 
-	// Scale DXF group to match extrusion (fixes scale mismatch)
-	if ( currentDXFGroup ) {
-		currentDXFGroup.scale.set( unitScale, unitScale, unitScale );
-	}
+	// Update DXF matrix (includes scale and rotation)
+	updateDxfGroupMatrix();
 
 	let layerZ = 0;
 
